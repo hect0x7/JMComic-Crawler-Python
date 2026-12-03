@@ -61,7 +61,7 @@ class TestApiResilience(unittest.TestCase):
 
             class FakePostman:
                 def get(self, url, **kwargs):
-                    assert 'resp_validator' not in kwargs
+                    assert 'ts' not in kwargs
                     tokenparam = kwargs['headers']['tokenparam']
                     seen_tokenparams.append((url, tokenparam))
                     ts = int(tokenparam.split(',')[0])
@@ -108,7 +108,7 @@ class TestApiResilience(unittest.TestCase):
 
             class FakeSession:
                 async def get(self, url, **kwargs):
-                    assert 'resp_validator' not in kwargs
+                    assert 'ts' not in kwargs
                     tokenparam = kwargs['headers']['tokenparam']
                     seen_tokenparams.append((url, tokenparam))
                     ts = int(tokenparam.split(',')[0])
@@ -157,7 +157,7 @@ class TestApiResilience(unittest.TestCase):
 
         class FakePostman:
             def get(self, url, **kwargs):
-                assert 'resp_validator' not in kwargs
+                assert 'ts' not in kwargs
                 called_urls.append(url)
                 ts = int(kwargs['headers']['tokenparam'].split(',')[0])
                 if 'bad.example' in url:
@@ -223,7 +223,7 @@ class TestApiResilience(unittest.TestCase):
 
         class FakeSession:
             async def get(self, url, **kwargs):
-                assert 'resp_validator' not in kwargs
+                assert 'ts' not in kwargs
                 called_urls.append(url)
                 ts = int(kwargs['headers']['tokenparam'].split(',')[0])
                 if 'bad.example' in url:
