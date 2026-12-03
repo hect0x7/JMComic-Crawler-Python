@@ -13,12 +13,12 @@ import json
 from copy import deepcopy
 from functools import wraps
 from typing import Sequence
-from urllib.parse import urlencode
+from urllib.parse import urlencode, urlsplit
 
 from curl_cffi import requests as curl_requests
 from curl_cffi.requests import AsyncSession
 
-from .jm_client_impl import JmHtmlClient
+from .jm_client_impl import JmApiClient, JmHtmlClient
 from .jm_client_interface import (
     JmResp, JmJsonResp, JmApiResp, JmImageResp,
     JmAlbumCommentResp, JmDailyCheckinResp, AsyncJmcomicClient,
@@ -267,8 +267,8 @@ class AbstractAsyncJmClient(AsyncJmcomicClient):
     def update_request_with_specify_domain(self, kwargs: dict, domain: str | None, is_image: bool = False):
         pass
 
-    # noinspection PyMethodMayBeStatic
-    def raise_if_resp_should_retry(self, resp, is_image: bool = False):
+    # noinspection PyMethodMayBeStatic,PyUnusedLocal
+    def raise_if_resp_should_retry(self, resp, is_image: bool = False, **kwargs):
         if is_image:
             resp = JmImageResp(resp)
             resp.require_success()
@@ -293,6 +293,7 @@ class AbstractAsyncJmClient(AsyncJmcomicClient):
                                   headers: dict | None = None,
                                   get: bool = True,
                                   is_image: bool = False,
+                                  ts=None,
                                   **kwargs,
                                   ):
         await self._ensure_session()
@@ -348,7 +349,9 @@ class AbstractAsyncJmClient(AsyncJmcomicClient):
                     # noinspection PyUnresolvedReferences
                     resp = await self._session.post(req_url, **req_kwargs)
 
-                return self.raise_if_resp_should_retry(resp, is_image=is_image)
+                if ts is None:
+                    return self.raise_if_resp_should_retry(resp, is_image=is_image)
+                return self.raise_if_resp_should_retry(resp, is_image=is_image, ts=ts)
             except (curl_requests.exceptions.RequestException, OSError, JmcomicException) as e:
                 if domain is not None and fail_dict is not None:
                     fail_dict[domain] = fail_dict.get(domain, 0) + 1
@@ -712,6 +715,7 @@ class AsyncJmApiClient(AbstractAsyncJmClient):
     API_ALBUM = '/album'
     API_CHAPTER = '/chapter'
     API_SCRAMBLE = '/chapter_view_template'
+    API_SETTING = '/setting'
     API_FAVORITE = '/favorite'
     API_FORUM = '/forum'
     API_DAILY = '/daily'
@@ -747,7 +751,8 @@ class AsyncJmApiClient(AbstractAsyncJmClient):
             token, tokenparam = JmCryptoTool.token_and_tokenparam(
                 ts, secret=JmMagicConstants.APP_TOKEN_SECRET_2
             )
-        elif JmModuleConfig.FLAG_USE_FIX_TIMESTAMP:
+        elif JmModuleConfig.FLAG_USE_FIX_TIMESTAMP and urlsplit(url).path.rstrip('/') != self.API_SETTING:
+            # /setting 会动态更新 APP_VERSION，不走固定缓存以免提前锁死旧版本号
             ts, token, tokenparam = JmModuleConfig.get_fix_ts_token_tokenparam()
         else:
             ts = time_stamp()
@@ -762,28 +767,12 @@ class AsyncJmApiClient(AbstractAsyncJmClient):
         kwargs['headers'] = headers
         return ts
 
-    def raise_if_resp_should_retry(self, resp, is_image: bool = False):
-        """校验 API 响应报文内容，若存在异常格式或 5xx 状态码则抛出异常以触发重试"""
-        resp = super().raise_if_resp_should_retry(resp, is_image=is_image)
+    def raise_if_resp_should_retry(self, resp, is_image: bool = False, ts=None, **kwargs):
+        """校验 API 响应报文内容，复用 JmApiClient 的统一重试判定"""
+        resp = super().raise_if_resp_should_retry(resp, is_image=is_image, **kwargs)
         if isinstance(resp, JmResp):
             return resp
-
-        code = resp.status_code
-        if code >= 500:
-            msg = JmModuleConfig.JM_ERROR_STATUS_CODE.get(code, f'HTTP状态码: {code}')
-            ExceptionTool.raises_resp(f"禁漫API异常响应, {msg}", resp)
-
-        if self.API_SCRAMBLE in str(resp.url):
-            return resp
-
-        try:
-            JmcomicText.try_parse_json_object(resp.text)
-            return resp
-        except Exception:
-            ExceptionTool.raises_resp(
-                f'请求不是json格式，强制重试！响应文本: [{JmcomicText.limit_text(resp.text, 200)}]',
-                resp,
-            )
+        return JmApiClient.validate_api_resp_for_retry(resp, ts=ts)
 
     @classmethod
     def require_resp_success(cls, resp: JmApiResp, url: str | None = None):
@@ -806,14 +795,14 @@ class AsyncJmApiClient(AbstractAsyncJmClient):
         核心的 API 请求封装方法。
         """
         # /setting 是 setup() 内部初始化调用的接口，跳过 setup 防止 asyncio.Lock 不可重入死锁
-        if url != '/setting':
+        if urlsplit(url).path.rstrip('/') != self.API_SETTING:
             await self.setup()
         else:
             await self._ensure_session()
 
         ts = self.decide_headers_and_ts(kwargs, url)
         url_path = self.append_params_to_url(url, params) if params else url
-        resp = await self._request_with_retry(url_path, get=get, **kwargs)
+        resp = await self._request_with_retry(url_path, get=get, ts=ts, **kwargs)
 
         api_resp = JmApiResp(resp, ts)
         if require_success:
@@ -936,7 +925,7 @@ class AsyncJmApiClient(AbstractAsyncJmClient):
 
     async def setting(self) -> JmApiResp:
         """获取服务端的环境配置（包含应用版本等参数）"""
-        resp = await self.req_api('/setting')
+        resp = await self.req_api(self.API_SETTING)
         model_data = resp.model_data
         if JmModuleConfig.FLAG_API_CLIENT_AUTO_UPDATE_DOMAIN:
             JmModuleConfig.register_image_domain(model_data.get('img_host', None))

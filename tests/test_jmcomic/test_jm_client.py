@@ -301,24 +301,102 @@ class Test_Client(JmTestConfigurable):
 
     def test_album_pagination(self):
         album_id = '438516'
-        api_client = self.option.new_jm_client(impl='api')
-        html_client = self.option.new_jm_client(impl='html')
+        api_client = self.client if self.client.is_api() else self.option.new_jm_client(impl='api')
 
         api_gen = api_client.album_pagination_gen(album_id)
         api_page = next(api_gen)
         api_page_2 = next(api_gen)
         api_gen.close()
 
+        api_comments = list(api_page)
+        self.assertTrue(api_comments)
+        self.assertTrue(list(api_page_2))
+        self.assertEqual(api_page.page_number, 1)
+        self.assertEqual(api_page_2.page_number, 2)
+        self.assertIsInstance(api_page.raw_data, AdvancedDict)
+        self.assertGreaterEqual(api_page.comment_count, len(api_page))
+        self.assertGreater(api_page.total, 0)
+        self.assertEqual(api_page.total, api_page_2.total)
+
+        api_forum_gen = api_client.forum_pagination_gen(page=1)
+        api_forum_page = next(api_forum_gen)
+        api_forum_page_2 = next(api_forum_gen)
+        api_forum_gen.close()
+
+        self.assertTrue(list(api_forum_page))
+        self.assertTrue(list(api_forum_page_2))
+        self.assertEqual(api_forum_page.page_number, 1)
+        self.assertEqual(api_forum_page_2.page_number, 2)
+        self.assertGreater(api_forum_page.total, 0)
+        self.assertIsInstance(api_forum_page.raw_data, AdvancedDict)
+
+        def assert_comment_fields(comment):
+            self.assertIsInstance(comment.raw_data, AdvancedDict)
+            self.assertTrue(comment.comment_id)
+            self.assertEqual(str(comment.album_id), album_id)
+            self.assertIsInstance(comment.content, str)
+            self.assertIsInstance(comment.is_spoiler, bool)
+            self.assertIn(str(comment.comment_id), str(comment))
+            self.assertIn(comment.content, str(comment))
+
+        assert_comment_fields(api_comments[0])
+
+        api_pages = {1: api_page, 2: api_page_2}
+
+        # API 模式下只校验 API 端接口，不依赖 HTML 网页域名可用性
+        if self.client.is_api():
+            checked_reply = False
+            for reply_page_number in range(1, 6):
+                candidate_api_page = api_pages.get(reply_page_number)
+                if candidate_api_page is None:
+                    candidate_api_page = api_client.album_pagination(
+                        album_id,
+                        page=reply_page_number,
+                    )
+                for api_comment in candidate_api_page:
+                    if not api_comment.replies:
+                        continue
+                    api_reply = api_comment.replies[0]
+                    self.assertTrue(api_reply.comment_id)
+                    self.assertIsInstance(api_reply.raw_data, AdvancedDict)
+                    self.assertIsInstance(api_reply.content, str)
+                    self.assertFalse(api_reply.content.startswith('<div'))
+                    self.assertGreater(candidate_api_page.comment_count, len(candidate_api_page))
+                    checked_reply = True
+                    break
+                if checked_reply:
+                    break
+            self.assertTrue(checked_reply, 'API 前 5 页没有可校验的回评')
+            return
+
+        # HTML 模式下优先使用已配置的网页域名，失败再兜底发布页域名，并保持与 API 的交叉对比
+        html_client = self.option.new_jm_client(impl='html')
+        candidate_domains = []
+        for domain in html_client.get_domain_list():
+            if domain and '/' not in domain and domain not in candidate_domains:
+                candidate_domains.append(domain)
+
         html_page = None
         failed_domains = []
-        for domain in html_client.get_html_domain_all():
-            html_client.set_domain_list([domain])
-            try:
-                html_page = html_client.album_pagination(album_id, page=1)
-                break
-            except Exception as e:
-                failed_domains.append((domain, e))
-                continue
+
+        def try_domains(domains):
+            nonlocal html_page
+            for domain in domains:
+                html_client.set_domain_list([domain])
+                try:
+                    html_page = html_client.album_pagination(album_id, page=1)
+                    return True
+                except Exception as e:
+                    failed_domains.append((domain, e))
+            return False
+
+        if not try_domains(candidate_domains):
+            fallback_domains = [
+                domain
+                for domain in html_client.get_html_domain_all()
+                if domain and '/' not in domain and domain not in candidate_domains
+            ]
+            try_domains(fallback_domains)
 
         for domain, error in failed_domains:
             print(f'本子评论请求失败，域名: {domain}, 异常: {error}')
@@ -326,22 +404,13 @@ class Test_Client(JmTestConfigurable):
             html_page,
             f'所有网页域名均无法获取本子评论，失败域名: {failed_domains}',
         )
-        api_comments = list(api_page)
         html_comments = list(html_page)
 
-        self.assertTrue(api_comments)
-        self.assertTrue(list(api_page_2))
         self.assertTrue(html_comments)
-        self.assertEqual(api_page.page_number, 1)
-        self.assertEqual(api_page_2.page_number, 2)
         self.assertEqual(html_page.page_number, 1)
-        self.assertIsInstance(api_page.raw_data, AdvancedDict)
         self.assertIsInstance(html_page.raw_data, AdvancedDict)
-        self.assertGreaterEqual(api_page.comment_count, len(api_page))
         self.assertGreaterEqual(html_page.comment_count, len(html_page))
-        self.assertGreater(api_page.total, 0)
         self.assertGreater(html_page.total, 0)
-        self.assertEqual(api_page.total, api_page_2.total)
 
         html_gen_without_total = html_client.album_pagination_gen(
             album_id,
@@ -360,40 +429,22 @@ class Test_Client(JmTestConfigurable):
         self.assertEqual(html_page_without_total.page_number, 1)
         self.assertEqual(html_page_2_without_total.page_number, 2)
 
-        api_forum_gen = api_client.forum_pagination_gen(page=1)
-        api_forum_page = next(api_forum_gen)
-        api_forum_page_2 = next(api_forum_gen)
-        api_forum_gen.close()
-
         html_forum_gen = html_client.forum_pagination_gen(page=1, with_ad_wcm=1)
         html_forum_page = next(html_forum_gen)
         html_forum_page_2 = next(html_forum_gen)
         html_forum_gen.close()
 
-        self.assertTrue(list(api_forum_page))
-        self.assertTrue(list(api_forum_page_2))
         self.assertTrue(list(html_forum_page))
         self.assertTrue(list(html_forum_page_2))
-        self.assertEqual(api_forum_page.page_number, 1)
-        self.assertEqual(api_forum_page_2.page_number, 2)
         self.assertEqual(html_forum_page.page_number, 1)
         self.assertEqual(html_forum_page_2.page_number, 2)
-        self.assertGreater(api_forum_page.total, 0)
         self.assertIsNone(html_forum_page.total)
         self.assertIsNone(html_forum_page.page_count)
-        self.assertIsInstance(api_forum_page.raw_data, AdvancedDict)
         self.assertIsInstance(html_forum_page.raw_data, AdvancedDict)
         self.assertTrue(any(comment.album_id for comment in html_forum_page))
         self.assertTrue(any(comment.user_id for comment in html_forum_page))
 
-        for comment in (api_comments[0], html_comments[0]):
-            self.assertIsInstance(comment.raw_data, AdvancedDict)
-            self.assertTrue(comment.comment_id)
-            self.assertEqual(str(comment.album_id), album_id)
-            self.assertIsInstance(comment.content, str)
-            self.assertIsInstance(comment.is_spoiler, bool)
-            self.assertIn(str(comment.comment_id), str(comment))
-            self.assertIn(comment.content, str(comment))
+        assert_comment_fields(html_comments[0])
 
         api_comments_by_cid = {
             str(comment.comment_id): comment
@@ -407,7 +458,6 @@ class Test_Client(JmTestConfigurable):
         self.assertTrue(common_cids)
 
         checked_reply = False
-        api_pages = {1: api_page, 2: api_page_2}
         for reply_page_number in range(1, 6):
             candidate_api_page = api_pages.get(reply_page_number)
             if candidate_api_page is None:

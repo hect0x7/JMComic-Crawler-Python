@@ -1,5 +1,6 @@
 from copy import deepcopy
 from threading import Lock
+from urllib.parse import urlsplit
 
 from .jm_client_interface import *
 from .jm_task_context import bind_jm_task_context
@@ -84,6 +85,7 @@ class AbstractJmClient(JmcomicClient):
                            request,
                            url,
                            is_image=False,
+                           ts=None,
                            **kwargs,
                            ):
         """
@@ -151,8 +153,11 @@ class AbstractJmClient(JmcomicClient):
 
             try:
                 resp = request(req_url, **req_kwargs)
-                # 在最后返回之前，还可以判断resp是否重试（如图片 HTTP 非 200 或空响应）
-                resp = self.raise_if_resp_should_retry(resp, is_image)
+                # 在最后返回之前，还可以判断resp是否重试（如图片 HTTP 非 200、非 JSON 或章节数据不完整）
+                if ts is None:
+                    resp = self.raise_if_resp_should_retry(resp, is_image)
+                else:
+                    resp = self.raise_if_resp_should_retry(resp, is_image, ts=ts)
                 return resp
             except Exception as e:
                 # 分别记录主站域名与图床 CDN 域名的失败次数，互不干扰
@@ -168,8 +173,8 @@ class AbstractJmClient(JmcomicClient):
 
         return self.fallback(url, retry_errors)
 
-    # noinspection PyMethodMayBeStatic
-    def raise_if_resp_should_retry(self, resp, is_image):
+    # noinspection PyMethodMayBeStatic,PyUnusedLocal
+    def raise_if_resp_should_retry(self, resp, is_image, **kwargs):
         """
         依然是回调，在最后返回之前，还可以判断resp是否重试
         """
@@ -798,6 +803,7 @@ class JmApiClient(AbstractJmClient):
     API_ALBUM = '/album'
     API_CHAPTER = '/chapter'
     API_SCRAMBLE = '/chapter_view_template'
+    API_SETTING = '/setting'
     API_FAVORITE = '/favorite'
     API_FORUM = '/forum'
     API_DAILY = '/daily'
@@ -985,7 +991,7 @@ class JmApiClient(AbstractJmClient):
         """
         禁漫app的setting请求
         """
-        resp = self.req_api('/setting')
+        resp = self.req_api(self.API_SETTING)
         model_data = resp.model_data
         if JmModuleConfig.FLAG_API_CLIENT_AUTO_UPDATE_DOMAIN:
             JmModuleConfig.register_image_domain(model_data.get('img_host', None))
@@ -1263,9 +1269,9 @@ class JmApiClient(AbstractJmClient):
         ts = self.decide_headers_and_ts(kwargs, url)
 
         if get:
-            resp = self.get(url, **kwargs)
+            resp = self.get(url, ts=ts, **kwargs)
         else:
-            resp = self.post(url, **kwargs)
+            resp = self.post(url, ts=ts, **kwargs)
 
         resp = JmApiResp(resp, ts)
 
@@ -1289,7 +1295,8 @@ class JmApiClient(AbstractJmClient):
             ts = time_stamp()
             token, tokenparam = JmCryptoTool.token_and_tokenparam(ts, secret=JmMagicConstants.APP_TOKEN_SECRET_2)
 
-        elif JmModuleConfig.FLAG_USE_FIX_TIMESTAMP:
+        elif JmModuleConfig.FLAG_USE_FIX_TIMESTAMP and urlsplit(url).path.rstrip('/') != self.API_SETTING:
+            # /setting 会动态更新 APP_VERSION，不走固定缓存以免提前锁死旧版本号
             ts, token, tokenparam = JmModuleConfig.get_fix_ts_token_tokenparam()
 
         else:
@@ -1321,37 +1328,56 @@ class JmApiClient(AbstractJmClient):
         # 2. 是否是特殊的内容
         # 暂无
 
-    def raise_if_resp_should_retry(self, resp, is_image):
+    @classmethod
+    def validate_api_resp_for_retry(cls, resp, ts=None):
         """
-        该方法会判断resp返回值是否是json格式，
-        如果不是，大概率是禁漫内部异常，需要进行重试
+        同步/异步 API 客户端共用的响应重试校验：
+        1. 5xx 服务端异常触发重试；
+        2. 除 /chapter_view_template 外，非 JSON 响应触发重试；
+        3. /chapter 返回空图片列表（name 存在但 images 为空）时触发切域名重试。
         """
-        resp = super().raise_if_resp_should_retry(resp, is_image)
+        code = resp.status_code
+        if code >= 500:
+            msg = JmModuleConfig.JM_ERROR_STATUS_CODE.get(code, f'HTTP状态码: {code}')
+            ExceptionTool.raises_resp(f"禁漫API异常响应, {msg}", resp)
+
+        url = str(getattr(resp, 'url', None) or getattr(getattr(resp, 'request', None), 'url', ''))
+        if cls.API_SCRAMBLE in url:
+            # /chapter_view_template 这个接口不是返回json数据，不做检查
+            return resp
+
+        try:
+            JmcomicText.try_parse_json_object(resp.text)
+        except Exception:
+            ExceptionTool.raises_resp(
+                f'请求不是json格式，强制重试！响应文本: [{JmcomicText.limit_text(resp.text, 200)}]',
+                resp,
+            )
+
+        if ts is not None and urlsplit(url).path.rstrip('/') == cls.API_CHAPTER:
+            api_resp = JmApiResp(resp, ts)
+            if api_resp.is_success and api_resp.encoded_data:
+                try:
+                    res_data = api_resp.res_data
+                except Exception:
+                    res_data = None
+                if isinstance(res_data, dict) and res_data.get('name') is not None and not res_data.get('images'):
+                    ExceptionTool.raises_resp('章节返回数据不完整，强制重试！', resp)
+
+        return resp
+
+    def raise_if_resp_should_retry(self, resp, is_image, ts=None, **kwargs):
+        """
+        该方法会判断resp返回值是否满足重试条件（非 JSON、5xx 或章节数据不完整）
+        """
+        resp = super().raise_if_resp_should_retry(resp, is_image, **kwargs)
 
         if isinstance(resp, JmResp):
             # 不对包装过的resp对象做校验，包装者自行校验
             # 例如图片请求
             return resp
 
-        code = resp.status_code
-        if code >= 500:
-            msg = JmModuleConfig.JM_ERROR_STATUS_CODE.get(code, f'HTTP状态码: {code}')
-            ExceptionTool.raises_resp(f"禁漫API异常响应, {msg}", resp)
-
-        url = resp.request.url
-
-        if self.API_SCRAMBLE in url:
-            # /chapter_view_template 这个接口不是返回json数据，不做检查
-            return resp
-
-        try:
-            JmcomicText.try_parse_json_object(resp.text)
-            return resp
-        except Exception:
-            ExceptionTool.raises_resp(
-                f'请求不是json格式，强制重试！响应文本: [{JmcomicText.limit_text(resp.text, 200)}]',
-                resp,
-            )
+        return self.validate_api_resp_for_retry(resp, ts=ts)
 
     def after_init(self):
         # 自动更新禁漫API域名
