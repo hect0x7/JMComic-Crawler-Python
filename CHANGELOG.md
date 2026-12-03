@@ -9,17 +9,17 @@
 
 ### Summary
 
-本次更新同步禁漫 APP `2.1.14` 版本号与内置 API 域名，修复 `tokenparam` 缓存未随版本失效及部分 API 域名返回章节空图片列表导致下载失败的问题，并优化 GitHub Actions 测试稳定性。
+本次更新同步禁漫 APP `2.1.14` 版本号与内置 API 域名，修复 `/setting` 提前锁死旧版本 `tokenparam` 缓存及部分 API 域名返回章节空图片列表导致下载失败的问题，并优化 GitHub Actions 测试稳定性。
 
 ### Changed
 
-- 同步移动端 `APP_VERSION` 至 `2.1.14` 并更新内置 API 域名列表。
-- 统一同步与异步 API 客户端的响应重试骨架，将章节空图片校验下沉至统一响应校验。
+- 同步移动端 `APP_VERSION` 至 `2.1.14` 并更新内置 API 与图片域名列表。
+- 统一同步与异步 API 客户端的响应重试校验，并支持通过 `resp_validator` 校验钩子在重试循环内校验章节响应完整性。
 - 定时巡检 workflow 仅运行单 Python 版本矩阵，解耦 API 模式评论分页测试对 HTML 域名的依赖。
 
 ### Fixed
 
-- 修复 `get_fix_ts_token_tokenparam` 缓存未感知 `APP_VERSION` 变更的问题。
+- 修复 `/setting` 请求提前触发 `get_fix_ts_token_tokenparam` 缓存，导致动态更新后的 `APP_VERSION` 未生效的问题。
 - 修复部分 API 域名返回章节空图片列表时未切换其他域名重试的问题。
 
 ## [2.7.12] - 2026-11-11

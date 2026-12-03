@@ -37,37 +37,127 @@ def _fake_http_resp(url: str, payload: dict, ts: int, status_code: int = 200):
 
 class TestApiResilience(unittest.TestCase):
 
-    def test_fix_tokenparam_refreshes_when_app_version_changes(self):
-        orig_ver = JmMagicConstants.APP_VERSION
+    def _clear_fix_token_cache(self):
         cache_attr = '__cache_get_fix_ts_token_tokenparam__'
         orig_cache = getattr(JmModuleConfig, cache_attr, None)
-        try:
+        if hasattr(JmModuleConfig, cache_attr):
+            delattr(JmModuleConfig, cache_attr)
+        return cache_attr, orig_cache
+
+    def _restore_fix_token_cache(self, cache_attr, orig_cache):
+        if orig_cache is None:
             if hasattr(JmModuleConfig, cache_attr):
                 delattr(JmModuleConfig, cache_attr)
+        else:
+            setattr(JmModuleConfig, cache_attr, orig_cache)
 
+    def test_sync_setting_updates_app_version_before_fix_token_cache(self):
+        orig_ver = JmMagicConstants.APP_VERSION
+        orig_img_domains = list(JmModuleConfig.DOMAIN_IMAGE_LIST)
+        cache_attr, orig_cache = self._clear_fix_token_cache()
+        seen_tokenparams = []
+        try:
             JmMagicConstants.APP_VERSION = '2.1.13'
-            first = JmModuleConfig.get_fix_ts_token_tokenparam()
-            second = JmModuleConfig.get_fix_ts_token_tokenparam()
-            self.assertEqual(first, second)
-            self.assertTrue(first[2].endswith(',2.1.13'))
 
-            JmMagicConstants.APP_VERSION = '2.1.14'
-            refreshed = JmModuleConfig.get_fix_ts_token_tokenparam()
-            self.assertTrue(refreshed[2].endswith(',2.1.14'))
-            self.assertEqual(refreshed, JmModuleConfig.get_fix_ts_token_tokenparam())
+            class FakePostman:
+                def get(self, url, **kwargs):
+                    assert 'resp_validator' not in kwargs
+                    tokenparam = kwargs['headers']['tokenparam']
+                    seen_tokenparams.append((url, tokenparam))
+                    ts = int(tokenparam.split(',')[0])
+                    if url.endswith('/setting'):
+                        return _fake_http_resp(url, {'jm3_version': '2.1.14'}, ts)
+                    return _fake_http_resp(
+                        url,
+                        {'id': 438516, 'name': 'demo', 'series_id': '0', 'series': [], 'tags': '', 'images': ['00001.webp']},
+                        ts,
+                    )
+
+            client = object.__new__(JmApiClient)
+            client.postman = FakePostman()
+            client.domain_list = ['good.example']
+            client.retry_times = 1
+            client.domain_retry_strategy = None
+            client._domain_fail_lock = threading.Lock()
+            client._domain_fail_count = {}
+            client._image_domain_fail_count = {}
+
+            client.setting()
+            self.assertEqual('2.1.14', JmMagicConstants.APP_VERSION)
+            self.assertFalse(hasattr(JmModuleConfig, cache_attr))
+
+            client.fetch_detail_entity('438516', JmPhotoDetail)
+            self.assertTrue(hasattr(JmModuleConfig, cache_attr))
+            cached = JmModuleConfig.get_fix_ts_token_tokenparam()
+            self.assertTrue(cached[2].endswith(',2.1.14'))
+            self.assertEqual(cached, JmModuleConfig.get_fix_ts_token_tokenparam())
+            self.assertTrue(seen_tokenparams[0][1].endswith(',2.1.13'))
+            self.assertTrue(seen_tokenparams[1][1].endswith(',2.1.14'))
         finally:
             JmMagicConstants.APP_VERSION = orig_ver
-            if orig_cache is None:
-                if hasattr(JmModuleConfig, cache_attr):
-                    delattr(JmModuleConfig, cache_attr)
-            else:
-                setattr(JmModuleConfig, cache_attr, orig_cache)
+            JmModuleConfig.DOMAIN_IMAGE_LIST = orig_img_domains
+            self._restore_fix_token_cache(cache_attr, orig_cache)
+
+    def test_async_setting_updates_app_version_before_fix_token_cache(self):
+        orig_ver = JmMagicConstants.APP_VERSION
+        orig_img_domains = list(JmModuleConfig.DOMAIN_IMAGE_LIST)
+        cache_attr, orig_cache = self._clear_fix_token_cache()
+        seen_tokenparams = []
+        try:
+            JmMagicConstants.APP_VERSION = '2.1.13'
+
+            class FakeSession:
+                async def get(self, url, **kwargs):
+                    assert 'resp_validator' not in kwargs
+                    tokenparam = kwargs['headers']['tokenparam']
+                    seen_tokenparams.append((url, tokenparam))
+                    ts = int(tokenparam.split(',')[0])
+                    if url.endswith('/setting'):
+                        return _fake_http_resp(url, {'jm3_version': '2.1.14'}, ts)
+                    return _fake_http_resp(
+                        url,
+                        {'id': 438516, 'name': 'demo', 'series_id': '0', 'series': [], 'tags': '', 'images': ['00001.webp']},
+                        ts,
+                    )
+
+            client = object.__new__(AsyncJmApiClient)
+            client._session = FakeSession()
+            client._domain_list = ['good.example']
+            client._retry_times = 1
+            client._domain_fail_count = {}
+            client._image_domain_fail_count = {}
+            client._meta_data = {}
+            client._cache = None
+
+            async def noop_setup():
+                return None
+
+            client.setup = noop_setup
+            client._ensure_session = noop_setup
+
+            async def run():
+                await client.setting()
+                self.assertEqual('2.1.14', JmMagicConstants.APP_VERSION)
+                self.assertFalse(hasattr(JmModuleConfig, cache_attr))
+                await client.fetch_detail_entity('438516', JmPhotoDetail)
+
+            asyncio.run(run())
+            self.assertTrue(hasattr(JmModuleConfig, cache_attr))
+            cached = JmModuleConfig.get_fix_ts_token_tokenparam()
+            self.assertTrue(cached[2].endswith(',2.1.14'))
+            self.assertTrue(seen_tokenparams[0][1].endswith(',2.1.13'))
+            self.assertTrue(seen_tokenparams[1][1].endswith(',2.1.14'))
+        finally:
+            JmMagicConstants.APP_VERSION = orig_ver
+            JmModuleConfig.DOMAIN_IMAGE_LIST = orig_img_domains
+            self._restore_fix_token_cache(cache_attr, orig_cache)
 
     def test_sync_chapter_empty_images_reuses_retry_and_recovers(self):
         called_urls = []
 
         class FakePostman:
             def get(self, url, **kwargs):
+                assert 'resp_validator' not in kwargs
                 called_urls.append(url)
                 ts = int(kwargs['headers']['tokenparam'].split(',')[0])
                 if 'bad.example' in url:
@@ -133,6 +223,7 @@ class TestApiResilience(unittest.TestCase):
 
         class FakeSession:
             async def get(self, url, **kwargs):
+                assert 'resp_validator' not in kwargs
                 called_urls.append(url)
                 ts = int(kwargs['headers']['tokenparam'].split(',')[0])
                 if 'bad.example' in url:

@@ -454,18 +454,12 @@ class JmModuleConfig:
         return headers
 
     @classmethod
+    @field_cache()
     def get_fix_ts_token_tokenparam(cls):
-        cache_attr = '__cache_get_fix_ts_token_tokenparam__'
-        cached = getattr(cls, cache_attr, None)
-        cur_ver = JmMagicConstants.APP_VERSION
-        if cached is not None and cached[2].endswith(f',{cur_ver}'):
-            return cached
         ts = time_stamp()
         from .jm_toolkit import JmCryptoTool
         token, tokenparam = JmCryptoTool.token_and_tokenparam(ts)
-        res = (ts, token, tokenparam)
-        setattr(cls, cache_attr, res)
-        return res
+        return ts, token, tokenparam
 
     @classmethod
     def jm_log(cls, topic: str, msg, e: BaseException | None = None):

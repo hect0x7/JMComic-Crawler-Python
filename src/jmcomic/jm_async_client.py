@@ -13,12 +13,12 @@ import json
 from copy import deepcopy
 from functools import wraps
 from typing import Sequence
-from urllib.parse import urlencode
+from urllib.parse import urlencode, urlsplit
 
 from curl_cffi import requests as curl_requests
 from curl_cffi.requests import AsyncSession
 
-from .jm_client_impl import JmApiClient, JmHtmlClient, _CURRENT_API_TS
+from .jm_client_impl import JmApiClient, JmHtmlClient
 from .jm_client_interface import (
     JmResp, JmJsonResp, JmApiResp, JmImageResp,
     JmAlbumCommentResp, JmDailyCheckinResp, AsyncJmcomicClient,
@@ -293,6 +293,7 @@ class AbstractAsyncJmClient(AsyncJmcomicClient):
                                   headers: dict | None = None,
                                   get: bool = True,
                                   is_image: bool = False,
+                                  resp_validator=None,
                                   **kwargs,
                                   ):
         await self._ensure_session()
@@ -348,7 +349,10 @@ class AbstractAsyncJmClient(AsyncJmcomicClient):
                     # noinspection PyUnresolvedReferences
                     resp = await self._session.post(req_url, **req_kwargs)
 
-                return self.raise_if_resp_should_retry(resp, is_image=is_image)
+                resp = self.raise_if_resp_should_retry(resp, is_image=is_image)
+                if resp_validator is not None:
+                    resp_validator(resp)
+                return resp
             except (curl_requests.exceptions.RequestException, OSError, JmcomicException) as e:
                 if domain is not None and fail_dict is not None:
                     fail_dict[domain] = fail_dict.get(domain, 0) + 1
@@ -712,6 +716,7 @@ class AsyncJmApiClient(AbstractAsyncJmClient):
     API_ALBUM = '/album'
     API_CHAPTER = '/chapter'
     API_SCRAMBLE = '/chapter_view_template'
+    API_SETTING = '/setting'
     API_FAVORITE = '/favorite'
     API_FORUM = '/forum'
     API_DAILY = '/daily'
@@ -747,7 +752,8 @@ class AsyncJmApiClient(AbstractAsyncJmClient):
             token, tokenparam = JmCryptoTool.token_and_tokenparam(
                 ts, secret=JmMagicConstants.APP_TOKEN_SECRET_2
             )
-        elif JmModuleConfig.FLAG_USE_FIX_TIMESTAMP:
+        elif JmModuleConfig.FLAG_USE_FIX_TIMESTAMP and urlsplit(url).path.rstrip('/') != self.API_SETTING:
+            # /setting 会动态更新 APP_VERSION，不走固定缓存以免提前锁死旧版本号
             ts, token, tokenparam = JmModuleConfig.get_fix_ts_token_tokenparam()
         else:
             ts = time_stamp()
@@ -790,18 +796,16 @@ class AsyncJmApiClient(AbstractAsyncJmClient):
         核心的 API 请求封装方法。
         """
         # /setting 是 setup() 内部初始化调用的接口，跳过 setup 防止 asyncio.Lock 不可重入死锁
-        if url != '/setting':
+        if urlsplit(url).path.rstrip('/') != self.API_SETTING:
             await self.setup()
         else:
             await self._ensure_session()
 
         ts = self.decide_headers_and_ts(kwargs, url)
         url_path = self.append_params_to_url(url, params) if params else url
-        ts_token = _CURRENT_API_TS.set(ts)
-        try:
-            resp = await self._request_with_retry(url_path, get=get, **kwargs)
-        finally:
-            _CURRENT_API_TS.reset(ts_token)
+        if 'resp_validator' not in kwargs and urlsplit(url_path).path.rstrip('/') == self.API_CHAPTER:
+            kwargs['resp_validator'] = lambda r: JmApiClient.require_chapter_has_images(r, ts)
+        resp = await self._request_with_retry(url_path, get=get, **kwargs)
 
         api_resp = JmApiResp(resp, ts)
         if require_success:
@@ -924,7 +928,7 @@ class AsyncJmApiClient(AbstractAsyncJmClient):
 
     async def setting(self) -> JmApiResp:
         """获取服务端的环境配置（包含应用版本等参数）"""
-        resp = await self.req_api('/setting')
+        resp = await self.req_api(self.API_SETTING)
         model_data = resp.model_data
         if JmModuleConfig.FLAG_API_CLIENT_AUTO_UPDATE_DOMAIN:
             JmModuleConfig.register_image_domain(model_data.get('img_host', None))
