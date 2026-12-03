@@ -5,6 +5,23 @@
 条目分类参考 [Keep a Changelog](https://keepachangelog.com/zh-CN/1.0.0/)，
 版本号遵循 [语义化版本](https://semver.org/lang/zh-CN/)。
 
+## [2.7.13] - 2026-12-03
+
+### Summary
+
+本次更新同步禁漫 APP `2.1.14` 版本号与内置 API 域名，修复 `tokenparam` 缓存未随版本失效及部分 API 域名返回章节空图片列表导致下载失败的问题，并优化 GitHub Actions 测试稳定性。
+
+### Changed
+
+- 同步移动端 `APP_VERSION` 至 `2.1.14` 并更新内置 API 域名列表。
+- 统一同步与异步 API 客户端的响应重试骨架，将章节空图片校验下沉至统一响应校验。
+- 定时巡检 workflow 仅运行单 Python 版本矩阵，解耦 API 模式评论分页测试对 HTML 域名的依赖。
+
+### Fixed
+
+- 修复 `get_fix_ts_token_tokenparam` 缓存未感知 `APP_VERSION` 变更的问题。
+- 修复部分 API 域名返回章节空图片列表时未切换其他域名重试的问题。
+
 ## [2.7.12] - 2026-11-11
 
 ### Summary
