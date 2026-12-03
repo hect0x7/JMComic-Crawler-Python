@@ -268,7 +268,7 @@ class AbstractAsyncJmClient(AsyncJmcomicClient):
         pass
 
     # noinspection PyMethodMayBeStatic,PyUnusedLocal
-    def raise_if_resp_should_retry(self, resp, is_image: bool = False, ts=None):
+    def raise_if_resp_should_retry(self, resp, is_image: bool = False, **kwargs):
         if is_image:
             resp = JmImageResp(resp)
             resp.require_success()
@@ -349,6 +349,8 @@ class AbstractAsyncJmClient(AsyncJmcomicClient):
                     # noinspection PyUnresolvedReferences
                     resp = await self._session.post(req_url, **req_kwargs)
 
+                if ts is None:
+                    return self.raise_if_resp_should_retry(resp, is_image=is_image)
                 return self.raise_if_resp_should_retry(resp, is_image=is_image, ts=ts)
             except (curl_requests.exceptions.RequestException, OSError, JmcomicException) as e:
                 if domain is not None and fail_dict is not None:
@@ -765,9 +767,9 @@ class AsyncJmApiClient(AbstractAsyncJmClient):
         kwargs['headers'] = headers
         return ts
 
-    def raise_if_resp_should_retry(self, resp, is_image: bool = False, ts=None):
+    def raise_if_resp_should_retry(self, resp, is_image: bool = False, ts=None, **kwargs):
         """校验 API 响应报文内容，复用 JmApiClient 的统一重试判定"""
-        resp = super().raise_if_resp_should_retry(resp, is_image=is_image, ts=ts)
+        resp = super().raise_if_resp_should_retry(resp, is_image=is_image, **kwargs)
         if isinstance(resp, JmResp):
             return resp
         return JmApiClient.validate_api_resp_for_retry(resp, ts=ts)

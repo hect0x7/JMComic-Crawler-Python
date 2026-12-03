@@ -154,7 +154,10 @@ class AbstractJmClient(JmcomicClient):
             try:
                 resp = request(req_url, **req_kwargs)
                 # 在最后返回之前，还可以判断resp是否重试（如图片 HTTP 非 200、非 JSON 或章节数据不完整）
-                resp = self.raise_if_resp_should_retry(resp, is_image, ts=ts)
+                if ts is None:
+                    resp = self.raise_if_resp_should_retry(resp, is_image)
+                else:
+                    resp = self.raise_if_resp_should_retry(resp, is_image, ts=ts)
                 return resp
             except Exception as e:
                 # 分别记录主站域名与图床 CDN 域名的失败次数，互不干扰
@@ -171,7 +174,7 @@ class AbstractJmClient(JmcomicClient):
         return self.fallback(url, retry_errors)
 
     # noinspection PyMethodMayBeStatic,PyUnusedLocal
-    def raise_if_resp_should_retry(self, resp, is_image, ts=None):
+    def raise_if_resp_should_retry(self, resp, is_image, **kwargs):
         """
         依然是回调，在最后返回之前，还可以判断resp是否重试
         """
@@ -1363,11 +1366,11 @@ class JmApiClient(AbstractJmClient):
 
         return resp
 
-    def raise_if_resp_should_retry(self, resp, is_image, ts=None):
+    def raise_if_resp_should_retry(self, resp, is_image, ts=None, **kwargs):
         """
         该方法会判断resp返回值是否满足重试条件（非 JSON、5xx 或章节数据不完整）
         """
-        resp = super().raise_if_resp_should_retry(resp, is_image, ts=ts)
+        resp = super().raise_if_resp_should_retry(resp, is_image, **kwargs)
 
         if isinstance(resp, JmResp):
             # 不对包装过的resp对象做校验，包装者自行校验

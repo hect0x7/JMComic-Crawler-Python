@@ -8,8 +8,8 @@ from types import SimpleNamespace
 
 from Crypto.Cipher import AES
 
-from jmcomic.jm_async_client import AsyncJmApiClient
-from jmcomic.jm_client_impl import JmApiClient
+from jmcomic.jm_async_client import AsyncJmApiClient, AsyncJmHtmlClient
+from jmcomic.jm_client_impl import JmApiClient, JmHtmlClient
 from jmcomic.jm_config import JmMagicConstants, JmModuleConfig
 from jmcomic.jm_entity import JmPhotoDetail
 from jmcomic.jm_exception import RequestRetryAllFailException
@@ -260,6 +260,73 @@ class TestApiResilience(unittest.TestCase):
         )
         self.assertEqual(['00001.webp'], photo.page_arr)
         self.assertEqual(1, client._domain_fail_count.get('bad.example', 0))
+
+    def test_legacy_two_arg_raise_if_resp_should_retry_override_still_works(self):
+        called = []
+
+        class CustomHtmlClient(JmHtmlClient):
+            def raise_if_resp_should_retry(self, resp, is_image):
+                called.append(('sync', is_image))
+                return super().raise_if_resp_should_retry(resp, is_image)
+
+        class FakePostman:
+            def get_meta_data(self, key=None, dv=None):
+                return dv
+
+            def get(self, url, **kwargs):
+                return SimpleNamespace(url=url, status_code=200, text='<html>ok</html>', content=b'<html>ok</html>')
+
+        sync_client = object.__new__(CustomHtmlClient)
+        sync_client.postman = FakePostman()
+        sync_client.domain_list = ['html.example']
+        sync_client.retry_times = 1
+        sync_client.domain_retry_strategy = None
+        sync_client._domain_fail_lock = threading.Lock()
+        sync_client._domain_fail_count = {}
+        sync_client._image_domain_fail_count = {}
+
+        sync_resp = sync_client.get('/album/438516')
+        self.assertEqual(200, sync_resp.status_code)
+
+        class CustomAsyncHtmlClient(AsyncJmHtmlClient):
+            def raise_if_resp_should_retry(self, resp, is_image=False):
+                called.append(('async', is_image))
+                return super().raise_if_resp_should_retry(resp, is_image=is_image)
+
+        class FakeSession:
+            async def get(self, url, **kwargs):
+                return SimpleNamespace(url=url, status_code=200, text='<html>ok</html>', content=b'<html>ok</html>')
+
+        async_client = object.__new__(CustomAsyncHtmlClient)
+        async_client._session = FakeSession()
+        async_client._domain_list = ['html.example']
+        async_client._retry_times = 1
+        async_client._domain_fail_count = {}
+        async_client._image_domain_fail_count = {}
+        async_client.meta_data = {}
+        async_client._cache = None
+
+        async def noop():
+            return None
+
+        async_client.setup = noop
+        async_client._ensure_session = noop
+
+        async_resp = asyncio.run(async_client._request_with_retry('/album/438516', get=True))
+        self.assertEqual(200, async_resp.status_code)
+        self.assertEqual([('sync', False), ('async', False)], called)
+
+    def test_api_raise_if_resp_should_retry_accepts_extra_kwargs(self):
+        fake_resp = _fake_http_resp(
+            'https://good.example/album?id=438516',
+            {'id': 438516, 'name': 'demo'},
+            1700000000,
+        )
+        sync_client = object.__new__(JmApiClient)
+        async_client = object.__new__(AsyncJmApiClient)
+
+        self.assertIs(fake_resp, sync_client.raise_if_resp_should_retry(fake_resp, False, ts=1700000000, extra_ctx='ok'))
+        self.assertIs(fake_resp, async_client.raise_if_resp_should_retry(fake_resp, is_image=False, ts=1700000000, extra_ctx='ok'))
 
 
 if __name__ == '__main__':
