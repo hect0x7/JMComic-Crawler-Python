@@ -112,14 +112,24 @@ class JmcomicUI:
 
         from .api import create_option, JmOption
         from .jm_task_context import jm_task_context
-        with jm_task_context(cli_no_progress=not self.progress_enabled):
+        # 通过任务上下文向 download_progress 插件透传 CLI 状态：
+        # - cli_no_progress：用于提示 --no-progress 与配置中已启用插件的冲突；
+        # - progress_banner_state：暂存顶部提示面板的打印回调与补充提示，待完成插件启用和
+        #   不可写目录回退检查后，统一输出到同一个顶部面板中，避免提示散落在面板外。
+        banner_state = {'printer': None, 'extra_lines': []}
+        with jm_task_context(
+            cli_no_progress=not self.progress_enabled,
+            progress_banner_state=banner_state,
+        ):
             if self.option_path is not None:
                 option = create_option(self.option_path)
             else:
                 option = JmOption.default()
 
-        self.fallback_unwritable_base_dir(option)
-        self.enable_download_progress(option)
+            self.enable_download_progress(option)
+            self.fallback_unwritable_base_dir(option)
+            if banner_state['printer'] is not None:
+                banner_state['printer'](banner_state['extra_lines'])
 
         from .api import jm_log
         jm_log('command_line',
@@ -212,14 +222,24 @@ class JmcomicUI:
         msg = f'当前目录不可写: [{base_dir}]，图片将保存到: [{fallback_dir}]'
         import logging
         from .jm_config import jm_log, jm_logger
+        from .jm_task_context import JTC
         jm_log('command_line', msg)
+
+        # 若处于 CLI 延迟面板上下文且进度插件已启用，将回退提示并入顶部 JMComic Progress 面板统一展示
+        banner_state = JTC.get_context_value('progress_banner_state')
+        if banner_state is not None and banner_state.get('printer') is not None:
+            banner_state['extra_lines'].append((
+                '保存目录',
+                f'{fallback_dir}（当前目录不可写，已自动切换）',
+            ))
+            return
+
         has_stream_handler = any(
             isinstance(handler, logging.StreamHandler) and not isinstance(handler, logging.FileHandler)
             for handler in jm_logger.handlers
         )
         if not has_stream_handler:
-            # 当 option.after_init 已启用 download_progress 接管 jm_logger 时，
-            # 额外输出到终端静态区，避免提示被滚动日志顶掉或仅写入日志文件
+            # 兜底：若在非延迟上下文中 jm_logger 已被接管，仍直接输出到终端避免提示丢失
             if importlib.util.find_spec('rich') is not None:
                 from .jm_plugin import ProgressDownloader
                 ProgressDownloader.get_progress_console().print(

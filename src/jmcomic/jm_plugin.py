@@ -1446,23 +1446,64 @@ class DownloadProgressPlugin(JmOptionPlugin):
         return str(log_path)
 
     @staticmethod
-    def print_non_interactive_notice(console, log_path, log_detail=None):
+    def print_non_interactive_notice(console, log_path, log_detail=None, extra_lines=None):
         from rich.markup import escape
         from rich.panel import Panel
 
         detail_text = log_detail if log_detail is not None else (
             str(log_path) if log_path is not None else '已关闭'
         )
+        extra_block = ''
+        if extra_lines:
+            extra_block = '\n\n' + '\n\n'.join(
+                f'[yellow]{escape(label)}[/yellow]\n{escape(text)}'
+                for label, text in extra_lines
+            )
         console.print(Panel.fit(
             '[bold green]✓ 下载进度插件已启用[/bold green]'
             f'{DownloadProgressPlugin.cli_no_progress_notice()}\n\n'
             '[cyan]显示模式[/cyan]：完成后汇总\n'
-            '[cyan]动态进度[/cyan]：请在 Terminal / PowerShell 中运行\n\n'
+            '[cyan]动态进度[/cyan]：请在 Terminal / PowerShell 中运行'
+            f'{extra_block}\n\n'
             '[yellow]详细日志[/yellow]\n'
             f'{escape(detail_text)}',
             title='[bold magenta]JMComic Progress[/bold magenta]',
             border_style='bright_blue',
         ))
+
+    def print_notice(self, console, log_detail, extra_lines=None):
+        """
+        打印顶部固定的 JMComic Progress 提示面板。
+        extra_lines 支持传入 (标签, 内容) 列表，用于统一展示 CLI 目录回退等会话级固定信息。
+        """
+        from rich.console import Group
+        from rich.panel import Panel
+        from rich.text import Text
+
+        if console.is_interactive:
+            lines = [
+                Text.from_markup(
+                    f'[bold green]✓ 彩色下载进度插件已启用[/bold green]{self.cli_no_progress_notice()}'
+                ),
+                Text.from_markup('[cyan]Sync[/cyan]：ProgressDownloader'),
+                Text.from_markup('[cyan]Async[/cyan]：AsyncProgressDownloader'),
+            ]
+            for label, text in (extra_lines or ()):
+                lines.append(Text.assemble((label, 'yellow'), '：', text))
+            lines.append(Text.assemble(('详细日志', 'yellow'), '：', log_detail))
+            lines.append(Text('终端只显示进度，普通日志不会刷屏', style='dim'))
+            console.print(Panel.fit(
+                Group(*lines),
+                title='[bold magenta]JMComic Progress[/bold magenta]',
+                border_style='bright_blue',
+            ))
+        else:
+            self.print_non_interactive_notice(
+                console,
+                self.log_path,
+                log_detail=log_detail,
+                extra_lines=extra_lines,
+            )
 
     def invoke(self,
                log_file='jmcomic-download.log',
@@ -1470,9 +1511,6 @@ class DownloadProgressPlugin(JmOptionPlugin):
                log_dir=None,
                enable_log_file=True,
                ):
-        from rich.markup import escape
-        from rich.panel import Panel
-
         self.require_param(
             isinstance(terminal_log_lines, int)
             and not isinstance(terminal_log_lines, bool)
@@ -1511,19 +1549,20 @@ class DownloadProgressPlugin(JmOptionPlugin):
         console = ProgressDownloader.get_progress_console()
         if console.is_interactive:
             self.log('当前为交互终端，显示本子、章节两级彩色动态进度')
-            console.print(Panel.fit(
-                '[bold green]✓ 彩色下载进度插件已启用[/bold green]'
-                f'{self.cli_no_progress_notice()}\n'
-                '[cyan]Sync[/cyan]：ProgressDownloader\n'
-                '[cyan]Async[/cyan]：AsyncProgressDownloader\n'
-                f'[yellow]详细日志[/yellow]：{escape(log_detail)}\n'
-                '[dim]终端只显示进度，普通日志不会刷屏[/dim]',
-                title='[bold magenta]JMComic Progress[/bold magenta]',
-                border_style='bright_blue',
-            ))
         else:
             self.log('当前不是交互终端，关闭动态进度，只在下载结束后输出汇总')
-            self.print_non_interactive_notice(console, self.log_path, log_detail=log_detail)
+
+        # 若当前处于 CLI 延迟打印上下文（progress_banner_state），先暂存面板打印回调，
+        # 待 CLI 完成目录回退等检查后把补充信息一并画入同一个顶部面板；否则立即打印。
+        banner_state = JTC.get_context_value('progress_banner_state')
+        if banner_state is not None:
+            banner_state['printer'] = lambda extra_lines=None: self.print_notice(
+                console,
+                log_detail,
+                extra_lines=extra_lines,
+            )
+        else:
+            self.print_notice(console, log_detail)
 
 
 class AutoSetBrowserCookiesPlugin(JmOptionPlugin):

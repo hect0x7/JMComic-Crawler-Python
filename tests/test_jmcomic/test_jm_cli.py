@@ -163,6 +163,81 @@ class Test_Cli(JmTestConfigurable):
             jm_logger.handlers[:] = original_handlers
             ProgressDownloader.progress_console = original_console
 
+    def test_jmcomic_main_merges_fallback_notice_into_progress_banner(self):
+        import importlib.util
+        import os
+        from io import StringIO
+        from tempfile import TemporaryDirectory
+
+        if importlib.util.find_spec('rich') is None:
+            self.skipTest('需要安装 rich 才能测试顶部面板合并')
+
+        from rich.console import Console
+        from jmcomic.api import create_option_by_str
+        from jmcomic.jm_config import JmModuleConfig, jm_logger
+        from jmcomic.jm_plugin import ProgressDownloader
+
+        ui = JmcomicUI()
+        ui_output = StringIO()
+        original_console = ProgressDownloader.progress_console
+        original_handlers = jm_logger.handlers[:]
+        original_downloader = JmModuleConfig.CLASS_DOWNLOADER
+        original_async_downloader = JmModuleConfig.CLASS_ASYNC_DOWNLOADER
+        previous_cwd = os.getcwd()
+
+        try:
+            ProgressDownloader.progress_console = Console(
+                file=ui_output,
+                force_terminal=True,
+                force_interactive=True,
+                no_color=True,
+                width=200,
+            )
+            with TemporaryDirectory() as readonly_dir, TemporaryDirectory() as tmp_dir:
+                download_dir = os.path.join(tmp_dir, '[JM]Downloads')
+                os.makedirs(download_dir)
+                os.chdir(readonly_dir)
+                try:
+                    def parse_arg():
+                        ui.option_path = 'option.yml'
+                        ui.progress_enabled = True
+                        ui.album_id_list = ['350234']
+                        ui.photo_id_list = []
+
+                    def create_opt(_path):
+                        return create_option_by_str('''
+plugins:
+  after_init:
+    - plugin: download_progress
+      kwargs:
+        enable_log_file: false
+''')
+
+                    with patch.object(ui, 'parse_arg', side_effect=parse_arg), \
+                            patch('jmcomic.api.create_option', side_effect=create_opt), \
+                            patch.object(JmcomicUI, 'is_dir_writable', return_value=False), \
+                            patch.object(JmcomicUI, 'find_fallback_download_dir', return_value=download_dir), \
+                            patch.object(ui, 'run'):
+                        ui.main()
+
+                    rendered = ui_output.getvalue()
+                    self.assertEqual(1, rendered.count('JMComic Progress'))
+                    self.assertIn('保存目录', rendered)
+                    self.assertIn(download_dir, rendered)
+                    self.assertNotIn('⚠ 当前目录不可写', rendered)
+                finally:
+                    os.chdir(previous_cwd)
+                    for handler in jm_logger.handlers[:]:
+                        jm_logger.removeHandler(handler)
+                        if handler not in original_handlers:
+                            handler.close()
+        finally:
+            jm_logger.handlers[:] = original_handlers
+            ProgressDownloader.reset_progress_logs()
+            ProgressDownloader.progress_console = original_console
+            JmModuleConfig.CLASS_DOWNLOADER = original_downloader
+            JmModuleConfig.CLASS_ASYNC_DOWNLOADER = original_async_downloader
+
     def test_jmcomic_keeps_configured_or_writable_base_dir(self):
         import os
         from tempfile import TemporaryDirectory
