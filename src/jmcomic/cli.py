@@ -118,6 +118,7 @@ class JmcomicUI:
             else:
                 option = JmOption.default()
 
+        self.fallback_unwritable_base_dir(option)
         self.enable_download_progress(option)
 
         from .api import jm_log
@@ -129,6 +130,88 @@ class JmcomicUI:
                f'- photo: {self.photo_id_list}')
 
         self.run(option)
+
+    @staticmethod
+    def is_dir_writable(dirpath):
+        # Windows 上 os.access 不检查 ACL，tempfile 在无权限目录下会反复重试而卡住，
+        # 因此直接创建并删除一个探测文件来判断
+        import uuid
+        probe = os.path.join(dirpath, f'.jmcomic-write-test-{uuid.uuid4().hex}')
+        try:
+            with open(probe, 'xb'):
+                pass
+        except OSError:
+            return False
+        try:
+            os.remove(probe)
+        except OSError:
+            # 已经成功创建了文件，说明可写；删除失败（如被安全软件短暂占用）不影响判断
+            pass
+        return True
+
+    @staticmethod
+    def get_system_download_dir():
+        """
+        获取系统的“下载”文件夹。
+        Windows 上用户可以把“下载”文件夹移动到其他盘，因此通过 Known Folder API 查询实际位置。
+        """
+        import sys
+        if sys.platform == 'win32':
+            import ctypes
+            from ctypes import wintypes
+            from uuid import UUID
+
+            class GUID(ctypes.Structure):
+                _fields_ = [('Data1', wintypes.DWORD), ('Data2', wintypes.WORD),
+                            ('Data3', wintypes.WORD), ('Data4', ctypes.c_ubyte * 8)]
+
+            folder_id = UUID('374DE290-123F-4565-9164-39C4925E467B')  # FOLDERID_Downloads
+            guid = GUID.from_buffer_copy(folder_id.bytes_le)
+            path_ptr = ctypes.c_wchar_p()
+            shell32 = ctypes.WinDLL('shell32')
+            ole32 = ctypes.WinDLL('ole32')
+            shell32.SHGetKnownFolderPath.argtypes = [
+                ctypes.POINTER(GUID), wintypes.DWORD, wintypes.HANDLE, ctypes.POINTER(ctypes.c_wchar_p),
+            ]
+            shell32.SHGetKnownFolderPath.restype = ctypes.c_long
+            ole32.CoTaskMemFree.argtypes = [ctypes.c_void_p]
+            ole32.CoTaskMemFree.restype = None
+            try:
+                if shell32.SHGetKnownFolderPath(ctypes.byref(guid), 0, None, ctypes.byref(path_ptr)) == 0:
+                    return path_ptr.value
+            finally:
+                ole32.CoTaskMemFree(ctypes.cast(path_ptr, ctypes.c_void_p))
+
+        return os.path.join(os.path.expanduser('~'), 'Downloads')
+
+    @classmethod
+    def find_fallback_download_dir(cls):
+        for candidate in (cls.get_system_download_dir(), os.path.expanduser('~')):
+            if candidate and os.path.isdir(candidate) and cls.is_dir_writable(candidate):
+                return candidate
+        return None
+
+    def fallback_unwritable_base_dir(self, option):
+        """
+        未配置 dir_rule.base_dir 时，图片默认保存在工作目录。
+        通过 Win+R 等方式启动时，工作目录可能是 C:\\Windows\\System32 这类无写权限的目录，
+        此时改为保存到用户的下载目录（不存在则用用户主目录）。
+        显式配置了其他 base_dir 时不做处理。
+        """
+        base_dir = option.dir_rule.base_dir
+        if os.path.normcase(os.path.abspath(base_dir)) != os.path.normcase(os.getcwd()):
+            return
+        if self.is_dir_writable(base_dir):
+            return
+
+        fallback_dir = self.find_fallback_download_dir()
+        if fallback_dir is None:
+            return
+
+        option.dir_rule.base_dir = fallback_dir
+        from .jm_config import jm_log
+        jm_log('command_line',
+               f'当前目录不可写: [{base_dir}]，图片将保存到: [{fallback_dir}]')
 
     def enable_download_progress(self, option):
         option_enabled = self.option_has_download_progress(option)

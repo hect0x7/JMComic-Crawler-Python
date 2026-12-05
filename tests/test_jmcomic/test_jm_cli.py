@@ -85,12 +85,55 @@ class Test_Cli(JmTestConfigurable):
 
         with patch.object(ui, 'parse_arg', side_effect=parse_arg), \
                 patch('jmcomic.api.JmOption.default', side_effect=create_default_option), \
+                patch.object(ui, 'fallback_unwritable_base_dir'), \
                 patch.object(ui, 'enable_download_progress'), \
                 patch.object(ui, 'run'), \
                 patch('jmcomic.api.jm_log'):
             ui.main()
 
         self.assertNotIn('cli_no_progress', JTC.get_context())
+
+    def test_jmcomic_fallback_base_dir_when_cwd_not_writable(self):
+        import os
+        from tempfile import TemporaryDirectory
+
+        ui = JmcomicUI()
+        previous_cwd = os.getcwd()
+        with TemporaryDirectory() as readonly_dir, TemporaryDirectory() as download_dir:
+            os.chdir(readonly_dir)
+            try:
+                option = SimpleNamespace(dir_rule=SimpleNamespace(base_dir=readonly_dir))
+                with patch.object(JmcomicUI, 'is_dir_writable', return_value=False), \
+                        patch.object(JmcomicUI, 'find_fallback_download_dir', return_value=download_dir), \
+                        patch('jmcomic.jm_config.jm_log') as log:
+                    ui.fallback_unwritable_base_dir(option)
+                self.assertEqual(download_dir, option.dir_rule.base_dir)
+                self.assertTrue(os.path.samefile(os.getcwd(), readonly_dir))
+                log.assert_called_once()
+            finally:
+                os.chdir(previous_cwd)
+
+    def test_jmcomic_keeps_configured_or_writable_base_dir(self):
+        import os
+        from tempfile import TemporaryDirectory
+
+        ui = JmcomicUI()
+        with TemporaryDirectory() as configured_dir, \
+                patch.object(JmcomicUI, 'find_fallback_download_dir') as find, \
+                patch('jmcomic.jm_config.jm_log') as log:
+            # 显式配置的 base_dir 不是工作目录，即使不可写也不替换
+            configured = SimpleNamespace(dir_rule=SimpleNamespace(base_dir=configured_dir))
+            with patch.object(JmcomicUI, 'is_dir_writable', return_value=False):
+                ui.fallback_unwritable_base_dir(configured)
+            self.assertEqual(configured_dir, configured.dir_rule.base_dir)
+
+            # 工作目录可写时保持不变
+            default = SimpleNamespace(dir_rule=SimpleNamespace(base_dir=os.getcwd()))
+            ui.fallback_unwritable_base_dir(default)
+            self.assertEqual(os.getcwd(), default.dir_rule.base_dir)
+
+        find.assert_not_called()
+        log.assert_not_called()
 
     def test_jmcomic_falls_back_without_rich(self):
         ui = JmcomicUI()
@@ -360,6 +403,7 @@ class Test_Cli(JmTestConfigurable):
         if len(album.tags) > 10:
             self.assertIn(f'...等{len(album.tags)}个', output)
 
+    @patch.dict('os.environ', {'JM_OPTION_PATH': ''})
     def test_jmv_multi_ids_and_json_output(self):
         import json
 

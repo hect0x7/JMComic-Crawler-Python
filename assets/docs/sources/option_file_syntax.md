@@ -164,6 +164,8 @@ plugins:
     - plugin: download_progress
       kwargs:
         log_file: ./jmcomic-download.log # 完整日志文件，默认值为 jmcomic-download.log
+        log_dir: null # 选填，日志文件保存目录；配置后相对路径的 log_file 会写到该目录下，默认使用当前工作目录
+        enable_log_file: true # 选填，是否将完整日志写入文件，设为 false 则不创建日志文件，默认值为 true
         terminal_log_lines: 6 # 终端上方保留的最近日志行数，默认值为 6
 
     - plugin: usage_log # 实时打印硬件占用率的插件

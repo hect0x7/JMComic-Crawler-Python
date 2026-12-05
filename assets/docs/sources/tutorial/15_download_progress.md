@@ -89,4 +89,19 @@ plugins:
 asyncio.run(download_album_async('123456', option))
 ```
 
-图片和 `jmcomic-download.log` 默认保存在运行命令的当前目录中。重复运行时，新日志会追加到已有日志文件末尾。
+图片和 `jmcomic-download.log` 默认保存在运行命令的当前目录中。重复运行时，新日志会追加到已有日志文件末尾。若当前目录不可写（例如通过 Win+R 启动时工作目录为 `C:\Windows\System32`），插件会跳过日志文件写入，日志只在终端显示，并在提示信息中说明原因；使用 `jmcomic` 命令且未配置 `dir_rule.base_dir` 时，图片会改存到系统“下载”文件夹，不影响正常下载。
+
+### 3. 可选配置项
+
+可以通过插件 `kwargs` 自定义日志行为：
+
+```yaml
+plugins:
+  after_init:
+    - plugin: download_progress
+      kwargs:
+        log_file: jmcomic-download.log # 日志文件名或路径，默认 jmcomic-download.log
+        log_dir: ./logs # 选填，日志保存目录；配置后相对路径的 log_file 会写到该目录下
+        enable_log_file: true # 选填，是否创建日志文件，设为 false 可关闭文件日志
+        terminal_log_lines: 6 # 终端日志区保留的最近行数，默认 6
+```

@@ -1376,9 +1376,17 @@ class DownloadProgressPlugin(JmOptionPlugin):
             plugin.warning_lib_not_install('rich')
         return plugin
 
-    def redirect_log_to_file(self, log_file=None):
-        import logging
+    @staticmethod
+    def resolve_log_path(log_file, log_dir=None):
         from pathlib import Path
+
+        target_file = Path(log_file).expanduser()
+        if log_dir not in (None, '') and not target_file.is_absolute():
+            return (Path(log_dir).expanduser() / target_file).resolve()
+        return target_file.resolve()
+
+    def redirect_log_to_file(self, log_file=None, log_dir=None, enable_log_file=True):
+        import logging
         from .jm_config import jm_logger
 
         class ProgressLogHandler(logging.Handler):
@@ -1388,39 +1396,70 @@ class DownloadProgressPlugin(JmOptionPlugin):
                 except Exception:
                     self.handleError(record)
 
-        log_path = Path(log_file or self.log_file).resolve()
-        log_path.parent.mkdir(parents=True, exist_ok=True)
         formatter = logging.Formatter(
             '%(asctime)s [%(threadName)s] [%(topic)s] '
             '%(message)s'
         )
-        file_handler = logging.FileHandler(log_path, encoding='utf-8')
-        file_handler.setFormatter(formatter)
+        log_path = None
+        log_error = None
+        file_handler = None
+
+        if enable_log_file:
+            target_path = self.resolve_log_path(log_file or self.log_file, log_dir=log_dir)
+            try:
+                target_path.parent.mkdir(parents=True, exist_ok=True)
+                file_handler = logging.FileHandler(target_path, encoding='utf-8')
+                file_handler.setFormatter(formatter)
+                file_handler.jm_progress_owned = True
+                log_path = target_path
+            except OSError as exc:
+                log_error = f'{target_path} ({exc.strerror or exc})'
 
         for old_handler in jm_logger.handlers[:]:
             jm_logger.removeHandler(old_handler)
+            # 只关闭本插件创建的日志文件，用户自行挂载的 handler 可能仍在别处使用
+            if getattr(old_handler, 'jm_progress_owned', False):
+                old_handler.close()
 
         ProgressDownloader.reset_progress_logs()
-        jm_logger.addHandler(file_handler)
+        if file_handler is not None:
+            jm_logger.addHandler(file_handler)
         if ProgressDownloader.get_progress_console().is_interactive:
             progress_handler = ProgressLogHandler()
             progress_handler.setFormatter(formatter)
             jm_logger.addHandler(progress_handler)
+        elif file_handler is None:
+            # 非交互终端且没有日志文件时，日志恢复为默认的终端输出，避免静默丢失
+            from .jm_config import setup_default_jm_logger
+            setup_default_jm_logger()
         jm_logger.setLevel(logging.INFO)
         jm_logger.propagate = False
+        self.log_error = log_error
         return log_path
 
     @staticmethod
-    def print_non_interactive_notice(console, log_path):
+    def format_log_detail(log_path, enable_log_file=True, log_error=None):
+        if not enable_log_file:
+            return '已关闭'
+        if log_error is not None:
+            return f'未写入（{log_error}）'
+        return str(log_path)
+
+    @staticmethod
+    def print_non_interactive_notice(console, log_path, log_detail=None):
+        from rich.markup import escape
         from rich.panel import Panel
 
+        detail_text = log_detail if log_detail is not None else (
+            str(log_path) if log_path is not None else '已关闭'
+        )
         console.print(Panel.fit(
             '[bold green]✓ 下载进度插件已启用[/bold green]'
             f'{DownloadProgressPlugin.cli_no_progress_notice()}\n\n'
             '[cyan]显示模式[/cyan]：完成后汇总\n'
             '[cyan]动态进度[/cyan]：请在 Terminal / PowerShell 中运行\n\n'
             '[yellow]详细日志[/yellow]\n'
-            f'{log_path}',
+            f'{escape(detail_text)}',
             title='[bold magenta]JMComic Progress[/bold magenta]',
             border_style='bright_blue',
         ))
@@ -1428,7 +1467,10 @@ class DownloadProgressPlugin(JmOptionPlugin):
     def invoke(self,
                log_file='jmcomic-download.log',
                terminal_log_lines=6,
+               log_dir=None,
+               enable_log_file=True,
                ):
+        from rich.markup import escape
         from rich.panel import Panel
 
         self.require_param(
@@ -1437,13 +1479,35 @@ class DownloadProgressPlugin(JmOptionPlugin):
             and terminal_log_lines > 0,
             'terminal_log_lines 必须是大于 0 的整数',
         )
+        self.require_param(
+            isinstance(enable_log_file, bool),
+            'enable_log_file 必须是布尔值',
+        )
+        self.require_param(
+            log_dir is None or isinstance(log_dir, (str, os.PathLike)),
+            'log_dir 必须是字符串路径或不配置',
+        )
         ProgressDownloader.configure_progress_log_lines(terminal_log_lines)
-        self.log_path = self.redirect_log_to_file(log_file)
+        self.log_path = self.redirect_log_to_file(
+            log_file,
+            log_dir=log_dir,
+            enable_log_file=enable_log_file,
+        )
         ProgressDownloader.use()
         AsyncProgressDownloader.use()
         self.log('已将默认 Downloader 替换为 ProgressDownloader')
         self.log('已将默认 Async Downloader 替换为 AsyncProgressDownloader')
-        self.log(f'普通日志只写入文件: {self.log_path}')
+        log_detail = self.format_log_detail(
+            self.log_path,
+            enable_log_file=enable_log_file,
+            log_error=self.log_error,
+        )
+        if self.log_path is not None:
+            self.log(f'普通日志只写入文件: {self.log_path}')
+        elif self.log_error is not None:
+            self.log(f'日志文件创建失败，已跳过写入: {self.log_error}')
+        else:
+            self.log('已关闭日志文件写入')
         console = ProgressDownloader.get_progress_console()
         if console.is_interactive:
             self.log('当前为交互终端，显示本子、章节两级彩色动态进度')
@@ -1452,14 +1516,14 @@ class DownloadProgressPlugin(JmOptionPlugin):
                 f'{self.cli_no_progress_notice()}\n'
                 '[cyan]Sync[/cyan]：ProgressDownloader\n'
                 '[cyan]Async[/cyan]：AsyncProgressDownloader\n'
-                f'[yellow]详细日志[/yellow]：{self.log_path}\n'
+                f'[yellow]详细日志[/yellow]：{escape(log_detail)}\n'
                 '[dim]终端只显示进度，普通日志不会刷屏[/dim]',
                 title='[bold magenta]JMComic Progress[/bold magenta]',
                 border_style='bright_blue',
             ))
         else:
             self.log('当前不是交互终端，关闭动态进度，只在下载结束后输出汇总')
-            self.print_non_interactive_notice(console, self.log_path)
+            self.print_non_interactive_notice(console, self.log_path, log_detail=log_detail)
 
 
 class AutoSetBrowserCookiesPlugin(JmOptionPlugin):
