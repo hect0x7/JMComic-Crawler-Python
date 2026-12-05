@@ -720,6 +720,245 @@ plugins:
         self.assertIn('详细日志', rendered)
         self.assertIn('✓ 下载完成：本子-JM123456，章节 2/2，图片 5/5', rendered)
 
+    @unittest.skipUnless(RICH_INSTALLED, '需要安装 rich 才能测试彩色进度插件')
+    def test_plugin_accepts_log_dir(self):
+        from rich.console import Console
+
+        original_console = ProgressDownloader.progress_console
+        original_handlers = jm_logger.handlers[:]
+        original_downloader = JmModuleConfig.CLASS_DOWNLOADER
+        original_async_downloader = JmModuleConfig.CLASS_ASYNC_DOWNLOADER
+        ProgressDownloader.progress_console = Console(
+            file=StringIO(),
+            force_terminal=False,
+            force_interactive=False,
+        )
+
+        try:
+            with TemporaryDirectory() as cwd_dir, TemporaryDirectory() as log_dir:
+                previous_cwd = os.getcwd()
+                os.chdir(cwd_dir)
+                try:
+                    create_option_by_str(f'''
+plugins:
+  after_init:
+    - plugin: download_progress
+      kwargs:
+        log_dir: {Path(log_dir).as_posix()}
+''')
+                    self.assertTrue((Path(log_dir) / DownloadProgressPlugin.log_file).exists())
+                    self.assertFalse((Path(cwd_dir) / DownloadProgressPlugin.log_file).exists())
+                finally:
+                    os.chdir(previous_cwd)
+                    for handler in jm_logger.handlers[:]:
+                        jm_logger.removeHandler(handler)
+                        if handler not in original_handlers:
+                            handler.close()
+        finally:
+            jm_logger.handlers[:] = original_handlers
+            ProgressDownloader.progress_console = original_console
+            JmModuleConfig.CLASS_DOWNLOADER = original_downloader
+            JmModuleConfig.CLASS_ASYNC_DOWNLOADER = original_async_downloader
+
+    @unittest.skipUnless(RICH_INSTALLED, '需要安装 rich 才能测试彩色进度插件')
+    def test_plugin_can_disable_log_file(self):
+        from rich.console import Console
+
+        ui_output = StringIO()
+        original_console = ProgressDownloader.progress_console
+        original_handlers = jm_logger.handlers[:]
+        original_downloader = JmModuleConfig.CLASS_DOWNLOADER
+        original_async_downloader = JmModuleConfig.CLASS_ASYNC_DOWNLOADER
+        ProgressDownloader.progress_console = Console(
+            file=ui_output,
+            force_terminal=False,
+            force_interactive=False,
+        )
+
+        try:
+            with TemporaryDirectory() as cwd_dir:
+                previous_cwd = os.getcwd()
+                os.chdir(cwd_dir)
+                try:
+                    create_option_by_str('''
+plugins:
+  after_init:
+    - plugin: download_progress
+      kwargs:
+        enable_log_file: false
+''')
+                    self.assertFalse((Path(cwd_dir) / DownloadProgressPlugin.log_file).exists())
+                finally:
+                    os.chdir(previous_cwd)
+                    for handler in jm_logger.handlers[:]:
+                        jm_logger.removeHandler(handler)
+                        if handler not in original_handlers:
+                            handler.close()
+        finally:
+            jm_logger.handlers[:] = original_handlers
+            ProgressDownloader.progress_console = original_console
+            JmModuleConfig.CLASS_DOWNLOADER = original_downloader
+            JmModuleConfig.CLASS_ASYNC_DOWNLOADER = original_async_downloader
+
+        self.assertIn('已关闭', ui_output.getvalue())
+
+    @unittest.skipUnless(RICH_INSTALLED, '需要安装 rich 才能测试彩色进度插件')
+    def test_plugin_skips_log_file_on_oserror(self):
+        import logging
+        from unittest.mock import patch
+        from rich.console import Console
+
+        ui_output = StringIO()
+        original_console = ProgressDownloader.progress_console
+        original_handlers = jm_logger.handlers[:]
+        original_downloader = JmModuleConfig.CLASS_DOWNLOADER
+        original_async_downloader = JmModuleConfig.CLASS_ASYNC_DOWNLOADER
+        ProgressDownloader.progress_console = Console(
+            file=ui_output,
+            force_terminal=True,
+            force_interactive=True,
+        )
+
+        try:
+            option = create_option_by_str('{}')
+            plugin = DownloadProgressPlugin.build(option)
+            with patch.object(
+                logging,
+                'FileHandler',
+                side_effect=OSError(22, 'Invalid argument'),
+            ):
+                plugin.invoke()
+
+            self.assertIsNone(plugin.log_path)
+            self.assertIsNotNone(plugin.log_error)
+            self.assertIn('未写入', ui_output.getvalue())
+            self.assertEqual(1, sum(
+                '日志文件创建失败，已跳过写入' in line
+                for line in ProgressDownloader.progress_log_lines
+            ))
+        finally:
+            for handler in jm_logger.handlers[:]:
+                jm_logger.removeHandler(handler)
+                if handler not in original_handlers:
+                    handler.close()
+            jm_logger.handlers[:] = original_handlers
+            ProgressDownloader.reset_progress_logs()
+            ProgressDownloader.progress_console = original_console
+            JmModuleConfig.CLASS_DOWNLOADER = original_downloader
+            JmModuleConfig.CLASS_ASYNC_DOWNLOADER = original_async_downloader
+
+    @unittest.skipUnless(RICH_INSTALLED, '需要安装 rich 才能测试彩色进度插件')
+    def test_plugin_non_interactive_without_log_file_keeps_terminal_log(self):
+        from rich.console import Console
+
+        original_console = ProgressDownloader.progress_console
+        original_handlers = jm_logger.handlers[:]
+        original_downloader = JmModuleConfig.CLASS_DOWNLOADER
+        original_async_downloader = JmModuleConfig.CLASS_ASYNC_DOWNLOADER
+        ProgressDownloader.progress_console = Console(
+            file=StringIO(),
+            force_terminal=False,
+            force_interactive=False,
+        )
+
+        try:
+            option = create_option_by_str('{}')
+            plugin = DownloadProgressPlugin.build(option)
+            plugin.invoke(enable_log_file=False)
+
+            self.assertEqual(1, len(jm_logger.handlers))
+            handler = jm_logger.handlers[0]
+            self.assertIsInstance(handler, logging.StreamHandler)
+            self.assertNotIsInstance(handler, logging.FileHandler)
+        finally:
+            for handler in jm_logger.handlers[:]:
+                jm_logger.removeHandler(handler)
+            jm_logger.handlers[:] = original_handlers
+            ProgressDownloader.reset_progress_logs()
+            ProgressDownloader.progress_console = original_console
+            JmModuleConfig.CLASS_DOWNLOADER = original_downloader
+            JmModuleConfig.CLASS_ASYNC_DOWNLOADER = original_async_downloader
+
+    @unittest.skipUnless(RICH_INSTALLED, '需要安装 rich 才能测试彩色进度插件')
+    def test_plugin_reinvoke_closes_owned_log_file(self):
+        from rich.console import Console
+
+        original_console = ProgressDownloader.progress_console
+        original_handlers = jm_logger.handlers[:]
+        original_downloader = JmModuleConfig.CLASS_DOWNLOADER
+        original_async_downloader = JmModuleConfig.CLASS_ASYNC_DOWNLOADER
+        ProgressDownloader.progress_console = Console(
+            file=StringIO(),
+            force_terminal=False,
+            force_interactive=False,
+        )
+
+        try:
+            with TemporaryDirectory() as log_dir:
+                option = create_option_by_str('{}')
+                plugin = DownloadProgressPlugin.build(option)
+                plugin.invoke(log_dir=log_dir)
+                first_handler = next(h for h in jm_logger.handlers if isinstance(h, logging.FileHandler))
+                plugin.invoke(log_dir=log_dir)
+                self.assertNotIn(first_handler, jm_logger.handlers)
+                self.assertIsNone(first_handler.stream)
+                for handler in jm_logger.handlers[:]:
+                    jm_logger.removeHandler(handler)
+                    handler.close()
+        finally:
+            jm_logger.handlers[:] = original_handlers
+            ProgressDownloader.reset_progress_logs()
+            ProgressDownloader.progress_console = original_console
+            JmModuleConfig.CLASS_DOWNLOADER = original_downloader
+            JmModuleConfig.CLASS_ASYNC_DOWNLOADER = original_async_downloader
+
+    @unittest.skipUnless(RICH_INSTALLED, '需要安装 rich 才能测试彩色进度插件')
+    def test_plugin_escapes_log_path_in_panel(self):
+        from rich.console import Console
+
+        ui_output = StringIO()
+        original_console = ProgressDownloader.progress_console
+        original_handlers = jm_logger.handlers[:]
+        original_downloader = JmModuleConfig.CLASS_DOWNLOADER
+        original_async_downloader = JmModuleConfig.CLASS_ASYNC_DOWNLOADER
+
+        try:
+            for interactive in (False, True):
+                ProgressDownloader.progress_console = Console(
+                    file=ui_output,
+                    force_terminal=interactive,
+                    force_interactive=interactive,
+                    width=200,
+                )
+                with TemporaryDirectory() as tmp_dir:
+                    # 小写字母开头的方括号会被 rich 当作 markup 标签解析
+                    log_dir = Path(tmp_dir) / '[bold]logs'
+                    option = create_option_by_str('{}')
+                    plugin = DownloadProgressPlugin.build(option)
+                    try:
+                        plugin.invoke(log_dir=str(log_dir))
+                    finally:
+                        for handler in jm_logger.handlers[:]:
+                            jm_logger.removeHandler(handler)
+                            handler.close()
+                    # 完整路径需原样显示（Windows 上未转义时 "\[" 中的反斜杠会被 rich 吞掉）
+                    self.assertIn(str(plugin.log_path), ui_output.getvalue())
+                    self.assertIn('[bold]logs', str(plugin.log_path))
+        finally:
+            jm_logger.handlers[:] = original_handlers
+            ProgressDownloader.reset_progress_logs()
+            ProgressDownloader.progress_console = original_console
+            JmModuleConfig.CLASS_DOWNLOADER = original_downloader
+            JmModuleConfig.CLASS_ASYNC_DOWNLOADER = original_async_downloader
+
+    @unittest.skipUnless(RICH_INSTALLED, '需要安装 rich 才能测试彩色进度插件')
+    def test_plugin_rejects_invalid_log_dir(self):
+        from jmcomic.jm_plugin import PluginValidationException
+
+        plugin = DownloadProgressPlugin.build(create_option_by_str('{}'))
+        with self.assertRaises(PluginValidationException):
+            plugin.invoke(log_dir=123)
+
     def test_plugin_is_registered(self):
         self.assertIs(
             DownloadProgressPlugin,

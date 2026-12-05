@@ -5,6 +5,27 @@
 条目分类参考 [Keep a Changelog](https://keepachangelog.com/zh-CN/1.0.0/)，
 版本号遵循 [语义化版本](https://semver.org/lang/zh-CN/)。
 
+## [2.7.14] - 2026-12-05
+
+### Summary
+
+本次更新修复通过 Win+R 等方式启动 `jmcomic` 命令时，因工作目录（如 `C:\Windows\System32`）不可写导致无法下载的问题：日志文件写不了就只在终端显示，图片改存到系统“下载”文件夹。同时 `download_progress` 插件支持配置日志目录和关闭日志文件。
+
+### Added
+
+- `download_progress` 插件新增 `log_dir` 与 `enable_log_file` 配置项，支持指定日志目录或关闭日志文件写入。
+
+### Changed
+
+- 同步禁漫最新内置移动端 API 域名，将 `DOMAIN_API_LIST` 中的 `www.cdnbtd.cc` 更新为 `www.cdnutc.club`。
+
+### Fixed
+
+- 修复 `download_progress` 插件在工作目录不可写（如 `C:\Windows\System32`）时创建日志文件触发 `OSError` 导致崩溃的问题，改为跳过文件写入，日志只在终端显示，并在提示面板及进度日志中说明原因；非交互终端下没有日志文件时，日志恢复为默认的终端输出。
+- 修复 `download_progress` 插件提示面板中日志路径包含方括号时被 rich 误解析为样式标签的问题；重复启用插件时会关闭此前创建的日志文件。
+- 修复 `jmcomic` 命令在工作目录不可写时图片保存失败的问题：未配置 `dir_rule.base_dir` 时，改为保存到系统“下载”文件夹（Windows 上按资源管理器中的实际位置，支持已移动到其他盘的情况；不可用时退回用户主目录），并在顶部提示面板或开始下载前提示实际保存位置。显式配置的 `base_dir` 不受影响。
+- 修复 `jmv` 多车号 JSON 输出测试受本机 `JM_OPTION_PATH` 环境变量影响而失败的问题。
+
 ## [2.7.13] - 2026-12-03
 
 ### Summary

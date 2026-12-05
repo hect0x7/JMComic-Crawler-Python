@@ -197,7 +197,7 @@ class JmModuleConfig:
 
     # 移动端API域名
     DOMAIN_API_LIST = shuffled('''
-    www.cdnbtd.cc
+    www.cdnutc.club
     www.cdnutc.cc
     www.cdngwc.net
     www.cdngwc.club
