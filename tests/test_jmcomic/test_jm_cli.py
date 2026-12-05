@@ -113,6 +113,55 @@ class Test_Cli(JmTestConfigurable):
             finally:
                 os.chdir(previous_cwd)
 
+    def test_jmcomic_fallback_notice_printed_when_logger_taken_over(self):
+        import importlib.util
+        import os
+        from io import StringIO
+        from tempfile import TemporaryDirectory
+
+        if importlib.util.find_spec('rich') is None:
+            self.skipTest('需要安装 rich 才能测试终端静态提示')
+
+        from rich.console import Console
+        from jmcomic.jm_config import jm_logger
+        from jmcomic.jm_plugin import ProgressDownloader
+
+        ui = JmcomicUI()
+        ui_output = StringIO()
+        original_console = ProgressDownloader.progress_console
+        original_handlers = jm_logger.handlers[:]
+        previous_cwd = os.getcwd()
+
+        try:
+            ProgressDownloader.progress_console = Console(
+                file=ui_output,
+                force_terminal=True,
+                force_interactive=True,
+                width=200,
+            )
+            # 模拟 option.after_init 的 download_progress 已接管 jm_logger（无终端 StreamHandler）
+            jm_logger.handlers.clear()
+            with TemporaryDirectory() as readonly_dir, TemporaryDirectory() as tmp_dir:
+                download_dir = os.path.join(tmp_dir, '[JM]Downloads')
+                os.makedirs(download_dir)
+                os.chdir(readonly_dir)
+                try:
+                    option = SimpleNamespace(dir_rule=SimpleNamespace(base_dir=readonly_dir))
+                    with patch.object(JmcomicUI, 'is_dir_writable', return_value=False), \
+                            patch.object(JmcomicUI, 'find_fallback_download_dir', return_value=download_dir), \
+                            patch('jmcomic.jm_config.jm_log') as log:
+                        ui.fallback_unwritable_base_dir(option)
+                    self.assertEqual(download_dir, option.dir_rule.base_dir)
+                    log.assert_called_once()
+                    rendered = ui_output.getvalue()
+                    self.assertIn('当前目录不可写', rendered)
+                    self.assertIn(download_dir, rendered)
+                finally:
+                    os.chdir(previous_cwd)
+        finally:
+            jm_logger.handlers[:] = original_handlers
+            ProgressDownloader.progress_console = original_console
+
     def test_jmcomic_keeps_configured_or_writable_base_dir(self):
         import os
         from tempfile import TemporaryDirectory

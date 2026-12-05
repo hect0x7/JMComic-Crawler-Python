@@ -951,6 +951,7 @@ plugins:
             JmModuleConfig.CLASS_DOWNLOADER = original_downloader
             JmModuleConfig.CLASS_ASYNC_DOWNLOADER = original_async_downloader
 
+    @unittest.skipUnless(RICH_INSTALLED, '需要安装 rich 才能测试彩色进度插件')
     def test_plugin_rejects_invalid_log_dir(self):
         from jmcomic.jm_plugin import PluginValidationException
 

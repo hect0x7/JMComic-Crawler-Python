@@ -209,9 +209,26 @@ class JmcomicUI:
             return
 
         option.dir_rule.base_dir = fallback_dir
-        from .jm_config import jm_log
-        jm_log('command_line',
-               f'当前目录不可写: [{base_dir}]，图片将保存到: [{fallback_dir}]')
+        msg = f'当前目录不可写: [{base_dir}]，图片将保存到: [{fallback_dir}]'
+        import logging
+        from .jm_config import jm_log, jm_logger
+        jm_log('command_line', msg)
+        has_stream_handler = any(
+            isinstance(handler, logging.StreamHandler) and not isinstance(handler, logging.FileHandler)
+            for handler in jm_logger.handlers
+        )
+        if not has_stream_handler:
+            # 当 option.after_init 已启用 download_progress 接管 jm_logger 时，
+            # 额外输出到终端静态区，避免提示被滚动日志顶掉或仅写入日志文件
+            if importlib.util.find_spec('rich') is not None:
+                from .jm_plugin import ProgressDownloader
+                ProgressDownloader.get_progress_console().print(
+                    f'⚠ {msg}',
+                    style='yellow',
+                    markup=False,
+                )
+            else:
+                print(msg)
 
     def enable_download_progress(self, option):
         option_enabled = self.option_has_download_progress(option)
