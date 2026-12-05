@@ -226,6 +226,7 @@ class JmcomicUI:
                     f'⚠ {msg}',
                     style='yellow',
                     markup=False,
+                    highlight=False,
                 )
             else:
                 print(msg)

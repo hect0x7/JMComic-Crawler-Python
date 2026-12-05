@@ -137,6 +137,7 @@ class Test_Cli(JmTestConfigurable):
                 file=ui_output,
                 force_terminal=True,
                 force_interactive=True,
+                no_color=True,
                 width=200,
             )
             # 模拟 option.after_init 的 download_progress 已接管 jm_logger（无终端 StreamHandler）
