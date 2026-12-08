@@ -5,6 +5,29 @@
 条目分类参考 [Keep a Changelog](https://keepachangelog.com/zh-CN/1.0.0/)，
 版本号遵循 [语义化版本](https://semver.org/lang/zh-CN/)。
 
+## [2.7.15] - 2026-12-08
+
+### Summary
+
+本次更新修复组合目录 DSL 在计算本子根目录时被跳过的问题，补充同步/异步纯内存图片解码接口，并引入结构化的登录失效异常 `AuthExpiredException` 与 401 短路保护，同时修复移动端接口返回空列表 `data: []` 时触发 `TypeError` 的边界问题。
+
+### Added
+
+- 新增纯内存图片反混淆解码链路（不落盘，直接返回 `PIL.Image`）：
+  - 工具层：`JmImageTool.decode_image(num, img_src)`（`decode_and_save` 内部复用）；
+  - 响应层：`JmImageResp.to_decoded_image(scramble_id=None, decode_image=True, img_url=None)`（自动剥离 URL 查询参数，跳过 `.gif` 与免解密图片）；
+  - 客户端层：同步 `JmImageClient` 与异步 `AsyncJmcomicClient` 均新增 `get_decoded_image` 与 `get_decoded_image_by_detail`（异步版支持 `decode_executor` 并在解码线程池执行）。
+- 新增结构化登录失效异常 `AuthExpiredException`（继承自 `ResponseUnexpectedException`，从顶层 `jmcomic` 导出）：
+  - 移动端 API 返回 HTTP 401（或外层 `code == 401`）且加密 `data` 解密为 `{"type": "auth_fail"}` 时抛出（不误伤账号密码错误登录）；
+  - 网页端非 `/login` 请求返回 HTTP 401 或重定向至 `/login` 时抛出；
+  - 同步与异步请求重试循环遇到 `AuthExpiredException` 与移动端 HTTP 401 时直接短路，不再消耗域名重试次数。
+- `JmOption` 新增 `sync_client_auth(client)` 方法，且 `login_with_option_auth` / `login_with_option_auth_async` 新增可选参数 `client=None`，支持在不关闭重建连接池的情况下原地刷新通过 `new_jm_client` / `new_jm_async_client` 创建的长驻客户端登录态；同步在 `17_login.md` 中补充对应续登示例。
+
+### Fixed
+
+- 修复 `DirRule.decide_album_root_dir()` 对含 `{}` 组合写法或固定前缀的本子目录段（如 `Bd/[JM{Aalbum_id}]{Atitle}/Ptitle`、`Bd/{Aid}-{Atitle}/Pindex`）被跳过并退回 `base_dir` 的问题，确保 `album.save_path`、`DownloadManifest`、`ZipPlugin.zip_album` 归档层级及 `DeleteDuplicatedFilesPlugin` 扫描根目录准确一致，且保持旧简写规则完全兼容。
+- 修复 `JmApiResp.require_have_data()` 在服务端返回 `{"code": 200, "data": []}` 且无 `errorMsg`（如移动端签到接口未登录或参数无效）时放行空列表导致 `base64` 解码抛出 `TypeError` 的问题，统一改为抛出 `ResponseUnexpectedException`。
+
 ## [2.7.14] - 2026-12-05
 
 ### Summary

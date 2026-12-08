@@ -119,6 +119,41 @@ client.login(option.auth.username, option.auth.password)
 - `find_update`：内部调用下载接口，下载前自动登录；
 - `favorite_folder_export`：导出前自动登录。
 
+### 2.4 长驻服务遇到登录失效后强制续登
+
+在长期运行的服务（如 Bot、Web 后台）中，缓存的 cookies 可能会过期。移动端接口返回明确的会话失效响应（HTTP 401 且解密结果为 `auth_fail`），或网页端受保护页面重定向到 `/login` 时，会抛出 `AuthExpiredException`（`ResponseUnexpectedException` 的子类）。
+
+捕获后可调用 `option.login_with_option_auth(force=True)` 刷新登录态：
+
+- 通过 `option.build_jm_client()` 获取的缓存客户端会自动同步新会话；
+- 通过 `option.new_jm_client()` 或 `option.new_jm_async_client()` 创建的独立长驻客户端，不会自动被 `option` 追踪。传入 `client=client`（或在已刷新后单独调用 `option.sync_client_auth(client)`）即可原地刷新会话，无需关闭或重建底层连接池：
+
+```python
+import jmcomic
+
+option = jmcomic.create_option_by_file('option.yml')
+client = option.new_jm_client()  # build_jm_client() 同样适用
+
+try:
+    page = client.favorite_folder()
+except jmcomic.AuthExpiredException:  # 👈 捕获登录异常
+    option.login_with_option_auth(force=True, client=client)  # ✅ 重新登录并刷新该 client
+    page = client.favorite_folder()
+```
+
+异步长驻客户端写法完全对称，直接复用现有连接池：
+
+```python
+async with option.new_jm_async_client() as client:
+    try:
+        page = await client.favorite_folder()
+    except jmcomic.AuthExpiredException:  # 👈 捕获登录异常
+        await option.login_with_option_auth_async(force=True, client=client)  # ✅ 重新登录并原地刷新
+        page = await client.favorite_folder()
+```
+
+对于会修改状态的写操作（如评论、收藏切换），请结合业务场景决定是否重放。
+
 ## 3. jmcomic 内部做了什么（约定）
 
 ### 3.1 哪些入口会发起登录
@@ -143,7 +178,7 @@ client.login(option.auth.username, option.auth.password)
 | `auth.cookies` | 合并写入：同名的 cookie 覆盖，其余保留 |
 | `auth.user_id` | 覆盖写入 |
 
-写回后，`option.build_jm_client()` 已缓存的 client 会同步更新，之后新建的 client 也会带上这些登录态。
+写回后，`option.build_jm_client()` 已缓存的 client 会同步更新，之后新建的 client 也会带上这些登录态。此前通过 `option.new_jm_client()` / `option.new_jm_async_client()` 创建的独立 client，可通过 `option.sync_client_auth(client)`（或在登录时传 `client=client`）原地刷新。
 
 ### 3.3 cookies 的合并顺序
 

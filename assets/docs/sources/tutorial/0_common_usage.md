@@ -75,6 +75,11 @@ def fetch(photo: JmPhotoDetail):
     random_image_domain = JmModuleConfig.DOMAIN_IMAGE_LIST[0]
     client.download_image(f'https://{random_image_domain}/media/albums/416130.jpg', './a.jpg')
 
+    # 如果不想落盘，也可以直接在内存中拿到解密后的 PIL.Image 对象（适合在线阅读/图片代理/二次转码）
+    img = client.get_decoded_image_by_detail(image)
+    # 或按 URL + scramble_id 直接获取内存解码图：
+    # img = client.get_decoded_image(image.download_url, int(image.scramble_id))
+
 
 # 多线程发起请求
 multi_thread_launcher(
@@ -98,9 +103,14 @@ try:
 except MissingAlbumPhotoException as e:
     print(f'id={e.error_jmid}的本子不存在')
 
+except AuthExpiredException as e:
+    print(f'登录已失效，需要重新登录')
+    client.login("zhangsan", "123")
+    client.get_album_detail('427413')
+    
 except JsonResolveFailException as e:
     print(f'解析json失败')
-    # 响应对象
+    # 从e里取出响应对象
     resp = e.resp
     print(f'resp.text: {resp.text}, resp.status_code: {resp.status_code}')
 

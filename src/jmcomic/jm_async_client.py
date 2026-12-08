@@ -28,7 +28,7 @@ from .jm_entity import (
     DetailEntity, JmAlbumDetail, JmPhotoDetail, JmSearchPage, JmCategoryPage,
     JmFavoritePage, DetailType, JmAlbumCommentPage,
 )
-from .jm_exception import JmcomicException, RequestRetryAllFailException
+from .jm_exception import AuthExpiredException, JmcomicException, RequestRetryAllFailException
 from .jm_option import JmOption
 from .jm_toolkit import (
     JmcomicText, JmCryptoTool, JmApiAdaptTool, JmPageTool,
@@ -352,6 +352,8 @@ class AbstractAsyncJmClient(AsyncJmcomicClient):
                 if ts is None:
                     return self.raise_if_resp_should_retry(resp, is_image=is_image)
                 return self.raise_if_resp_should_retry(resp, is_image=is_image, ts=ts)
+            except AuthExpiredException:
+                raise
             except (curl_requests.exceptions.RequestException, OSError, JmcomicException) as e:
                 if domain is not None and fail_dict is not None:
                     fail_dict[domain] = fail_dict.get(domain, 0) + 1
@@ -466,6 +468,12 @@ class AsyncJmHtmlClient(AbstractAsyncJmClient):
     async def get_jm_html(self, url, require_200=True, **kwargs):
         response = await self.get(url, **kwargs)
         if require_200 and response.status_code != 200:
+            if response.status_code == 401:
+                ExceptionTool.raises_resp(
+                    f'未登录或登录状态已失效，HTTP状态码为401，URL=[{response.url}]',
+                    response,
+                    AuthExpiredException,
+                )
             JmHtmlClient.check_special_http_code(response)
             JmHtmlClient.raise_request_error(response)
         JmHtmlClient.require_resp_success_else_raise(response, url)

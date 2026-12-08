@@ -58,6 +58,27 @@ class JmImageResp(JmResp):
             msg += f'，响应数据为空'
         return msg
 
+    def to_decoded_image(self,
+                         scramble_id=None,
+                         decode_image=True,
+                         img_url=None,
+                         ) -> Image.Image:
+        """
+        在内存中解码图片并返回 PIL.Image 对象（不落盘）。
+        与 transfer_to 对称：自动剥离 URL 查询参数、跳过免解密图片（如 .gif 或未提供 scramble_id）。
+        """
+        img_url = img_url or self.url
+        index = img_url.find("?")
+        if index != -1:
+            img_url = img_url[0:index]
+
+        img_src = JmImageTool.open_image(self.content)
+        if decode_image is False or scramble_id is None or img_url.lower().endswith('.gif'):
+            return img_src
+
+        num = JmImageTool.get_num_by_url(scramble_id, img_url)
+        return JmImageTool.decode_image(num, img_src)
+
     def transfer_to(self,
                     path,
                     scramble_id,
@@ -133,6 +154,42 @@ class JmApiResp(JmJsonResp):
         return super().is_success and self.json()['code'] == 200
 
     @property
+    def is_auth_expired(self) -> bool:
+        """
+        判断是否为移动端明确返回的会话失效响应：
+        HTTP 401 或外层 code == 401，且加密 data 解密后为 {"type": "auth_fail"}。
+        账号密码错误登录返回 HTTP 401 + data == []，不会误判为会话失效。
+        """
+        try:
+            json_data = self.json()
+        except Exception:
+            return False
+
+        if self.http_code != 401 and json_data.get('code') != 401:
+            return False
+
+        data = json_data.get('data')
+        if not isinstance(data, str) or not data:
+            return False
+
+        try:
+            decoded = json.loads(self.decoded_data)
+        except Exception:
+            return False
+
+        return isinstance(decoded, dict) and decoded.get('type') == 'auth_fail'
+
+    def require_success(self):
+        if self.is_auth_expired:
+            err_msg = self.json().get('errorMsg') or '未登录或登录状态已失效'
+            ExceptionTool.raises_resp(
+                f'未登录或登录状态已失效: {err_msg}',
+                self,
+                AuthExpiredException,
+            )
+        super().require_success()
+
+    @property
     @field_cache()
     def decoded_data(self) -> str:
         return JmCryptoTool.decode_resp_data(self.encoded_data, self.ts)
@@ -143,9 +200,9 @@ class JmApiResp(JmJsonResp):
 
     def require_have_data(self):
         data = self.encoded_data
-        if data is None:
+        if data is None or data == '':
             ExceptionTool.raises_resp(f'响应数据为空: {self.text}', self)
-        if isinstance(data, list) and len(data) == 0 and self.json().get('errorMsg', None):
+        if not isinstance(data, str):
             ExceptionTool.raises_resp(f'data返回值异常: {self.text}', self)
 
     @property
@@ -484,6 +541,39 @@ class JmImageClient:
             image.download_url,
             img_save_path,
             int(image.scramble_id),
+            decode_image=decode_image,
+        )
+
+    def get_decoded_image(self,
+                          img_url: str,
+                          scramble_id: Optional[int] = None,
+                          decode_image: bool = True,
+                          ) -> Image.Image:
+        """
+        获取 JM 图片并在内存中解码，直接返回 PIL.Image 对象（不落盘）。
+        :param img_url: 图片 url
+        :param scramble_id: 图片所在 photo 的 scramble_id；传 None 或 decode_image=False 时跳过反混淆
+        :param decode_image: 是否执行条带反混淆
+        """
+        resp = self.get_jm_image(img_url)
+        resp.require_success()
+        return resp.to_decoded_image(
+            scramble_id=scramble_id,
+            decode_image=decode_image,
+            img_url=img_url,
+        )
+
+    def get_decoded_image_by_detail(self,
+                                    image: JmImageDetail,
+                                    decode_image: bool = True,
+                                    ) -> Image.Image:
+        """
+        根据 JmImageDetail 获取并在内存中解码图片，直接返回 PIL.Image 对象（不落盘）。
+        """
+        scramble_id = int(image.scramble_id) if image.scramble_id is not None else None
+        return self.get_decoded_image(
+            image.download_url,
+            scramble_id=scramble_id,
             decode_image=decode_image,
         )
 
@@ -1354,6 +1444,62 @@ class AsyncJmcomicClient:
 
     async def get_jm_image(self, img_url) -> JmImageResp:
         raise NotImplementedError
+
+    async def get_decoded_image(self,
+                                img_url: str,
+                                scramble_id: Optional[int] = None,
+                                decode_image: bool = True,
+                                decode_executor=None,
+                                ) -> Image.Image:
+        """
+        异步获取 JM 图片并在内存中解码，直接返回 PIL.Image 对象（不落盘）。
+        解码阶段在线程池中执行，避免阻塞事件循环。
+        """
+        import asyncio
+        from .jm_runtime import JmAsyncRuntime, JmRuntime
+        from .jm_task_context import JTC, bind_jm_task_context
+
+        resp = await self.get_jm_image(img_url)
+        resp.require_success()
+
+        if decode_executor is None:
+            runtime = JTC.get_runtime()
+            if isinstance(runtime, JmAsyncRuntime):
+                decode_executor = runtime.executor(JmRuntime.LEVEL_DECODE)
+
+        loop = asyncio.get_running_loop()
+        worker = bind_jm_task_context(resp.to_decoded_image)
+        future = loop.run_in_executor(
+            decode_executor,
+            worker,
+            scramble_id,
+            decode_image,
+            img_url,
+        )
+        try:
+            return await asyncio.shield(future)
+        except asyncio.CancelledError:
+            try:
+                await future
+            except BaseException:
+                pass
+            raise
+
+    async def get_decoded_image_by_detail(self,
+                                          image: JmImageDetail,
+                                          decode_image: bool = True,
+                                          decode_executor=None,
+                                          ) -> Image.Image:
+        """
+        异步根据 JmImageDetail 获取并在内存中解码图片，直接返回 PIL.Image 对象（不落盘）。
+        """
+        scramble_id = int(image.scramble_id) if image.scramble_id is not None else None
+        return await self.get_decoded_image(
+            image.download_url,
+            scramble_id=scramble_id,
+            decode_image=decode_image,
+            decode_executor=decode_executor,
+        )
 
     async def download_album_cover(self, album_id, save_path: str, size: str = '', decode_executor=None):
         import asyncio

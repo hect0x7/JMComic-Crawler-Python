@@ -1148,22 +1148,17 @@ class JmImageTool:
             f.write(resp.content)
 
     @classmethod
-    def decode_and_save(cls,
-                        num: int,
-                        img_src: Image,
-                        decoded_save_path: str
-                        ) -> None:
+    def decode_image(cls,
+                     num: int,
+                     img_src: Image,
+                     ) -> Image:
         """
-        解密图片并保存
-        :param num: 分割数，可以用 cls.calculate_segmentation_num 计算
+        在内存中解密图片并返回 PIL.Image 对象（不落盘）。
+        :param num: 分割数，可以用 cls.calculate_segmentation_num / cls.get_num 计算；为 0 时直接返回原图
         :param img_src: 原始图片
-        :param decoded_save_path: 解密图片的保存路径
         """
-
-        # 无需解密，直接保存
         if num == 0:
-            cls.save_image(img_src, decoded_save_path)
-            return
+            return img_src
 
         import math
         w, h = img_src.size
@@ -1192,13 +1187,21 @@ class JmImageTool:
                 )
             )
 
-            # save every step result
-            # cls.save_image(img_decode, change_file_name(
-            #     decoded_save_path,
-            #     f'{of_file_name(decoded_save_path, trim_suffix=True)}_{i}{of_file_suffix(decoded_save_path)}'
-            # ))
+        return img_decode
 
-        # 保存到新的解密文件
+    @classmethod
+    def decode_and_save(cls,
+                        num: int,
+                        img_src: Image,
+                        decoded_save_path: str
+                        ) -> None:
+        """
+        解密图片并保存
+        :param num: 分割数，可以用 cls.calculate_segmentation_num 计算
+        :param img_src: 原始图片
+        :param decoded_save_path: 解密图片的保存路径
+        """
+        img_decode = cls.decode_image(num, img_src)
         cls.save_image(img_decode, decoded_save_path)
 
     @classmethod

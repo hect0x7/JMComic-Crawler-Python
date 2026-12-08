@@ -118,14 +118,19 @@ asyncio.run(main())
 
 ```python
 import asyncio
-from jmcomic import JmOption, MissingAlbumPhotoException, JsonResolveFailException, RequestRetryAllFailException, JmcomicException
+from jmcomic import JmOption, MissingAlbumPhotoException, AuthExpiredException, JsonResolveFailException, RequestRetryAllFailException, JmcomicException
 
 async def main():
-    async with JmOption.default().new_jm_async_client() as cl:
+    option = JmOption.default()
+    async with option.new_jm_async_client() as cl:
         try:
             album = await cl.get_album_detail('99999999')
         except MissingAlbumPhotoException as e:
             print(f'id={e.error_jmid}的本子不存在')
+        except AuthExpiredException:
+            print('登录已失效，需要重新登录')
+            # 配置了 option.auth 账号密码时，可直接原地刷新当前长驻客户端
+            # await option.login_with_option_auth_async(force=True, client=cl)
         except JsonResolveFailException as e:
             print(f'解析json失败: {e.resp.status_code}')
         except RequestRetryAllFailException:
@@ -169,7 +174,8 @@ from jmcomic import JmOption
 async def main():
     async with JmOption.default().new_jm_async_client() as cl:
         # 局部登录：仅当前 cl 生效
-        # 若需 option 全局登录，可在创建 client 前调用 await option.login_with_option_auth_async()
+        # 若需 option 全局登录，可在创建 client 前调用 await option.login_with_option_auth_async()；
+        # 若 cl 已创建，传 client=cl 可原地刷新登录态（无需关闭重建连接池）
         await cl.login('你的用户名', '你的密码')
 
         # 使用 async for 遍历整个收藏夹的所有页

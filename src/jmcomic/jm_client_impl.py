@@ -159,6 +159,8 @@ class AbstractJmClient(JmcomicClient):
                 else:
                     resp = self.raise_if_resp_should_retry(resp, is_image, ts=ts)
                 return resp
+            except AuthExpiredException:
+                raise
             except Exception as e:
                 # 分别记录主站域名与图床 CDN 域名的失败次数，互不干扰
                 if domain is not None:
@@ -606,6 +608,12 @@ class JmHtmlClient(AbstractJmClient):
         resp = self.get(url, **kwargs)
 
         if require_200 is True and resp.status_code != 200:
+            if resp.status_code == 401:
+                ExceptionTool.raises_resp(
+                    f'未登录或登录状态已失效，HTTP状态码为401，URL=[{resp.url}]',
+                    resp,
+                    AuthExpiredException,
+                )
             # 检查是否是特殊的状态码（JmModuleConfig.JM_ERROR_STATUS_CODE）
             # 如果是，直接抛出异常
             self.check_special_http_code(resp)
@@ -732,13 +740,27 @@ class JmHtmlClient(AbstractJmClient):
         :param resp: 响应对象
         :param url: /photo/12412312
         """
-        resp_url: str = resp.url
+        resp_url: str = str(resp.url)
 
         # 1. 是否是特殊的内容
         cls.check_special_text(resp)
 
-        # 2. 检查响应发送重定向，重定向url是否表示错误网页，即 /error/xxx
-        if resp.redirect_count == 0 or '/error/' not in resp_url:
+        # 2. 检查响应是否发生重定向
+        if resp.redirect_count == 0:
+            return
+
+        # 2.1 检查是否重定向到登录页（未登录或登录态已失效）
+        req_path = urlsplit(str(url)).path.rstrip('/')
+        resp_path = urlsplit(resp_url).path.rstrip('/')
+        if resp_path == '/login' and req_path != '/login':
+            ExceptionTool.raises_resp(
+                f'未登录或登录状态已失效，请求 [{url}] 被重定向到登录页 [{resp_url}]',
+                resp,
+                AuthExpiredException,
+            )
+
+        # 2.2 检查重定向url是否表示错误网页，即 /error/xxx
+        if '/error/' not in resp_url:
             return
 
         # 3. 检查错误类型
@@ -1340,6 +1362,8 @@ class JmApiClient(AbstractJmClient):
         if code >= 500:
             msg = JmModuleConfig.JM_ERROR_STATUS_CODE.get(code, f'HTTP状态码: {code}')
             ExceptionTool.raises_resp(f"禁漫API异常响应, {msg}", resp)
+        if code == 401:
+            return resp
 
         url = str(getattr(resp, 'url', None) or getattr(getattr(resp, 'request', None), 'url', ''))
         if cls.API_SCRAMBLE in url:

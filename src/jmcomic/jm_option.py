@@ -81,11 +81,25 @@ class DirRule:
     def decide_album_root_dir(self, album: JmAlbumDetail) -> str:
         return self.apply_rule_to_path(album, None, True)
 
+    @classmethod
+    def _is_photo_rule_segment(cls, rule: str, parser: Callable) -> bool:
+        if parser == cls.parse_detail_rule:
+            return not rule.startswith('A')
+
+        if parser == cls.parse_f_string_rule:
+            from string import Formatter
+            for _, field_name, _, _ in Formatter().parse(rule):
+                if field_name and field_name.startswith('P'):
+                    return True
+            return False
+
+        return False
+
     def apply_rule_to_path(self, album, photo, only_album_rules=False) -> str:
         path_ls = []
         for rule, parser in self.parser_list:
-            if only_album_rules and not (rule == self.RULE_BASE_DIR or rule.startswith('A')):
-                continue
+            if only_album_rules and parser != self.parse_bd_rule and self._is_photo_rule_segment(rule, parser):
+                break
 
             try:
                 path = parser(album, photo, rule)
@@ -619,75 +633,102 @@ class JmOption:
     def login_with_option_auth(self,
                                impl=None,
                                force: bool = False,
+                               client=None,
                                ):
         """
         使用 option.auth 的账号密码执行同步登录，并将登录态（cookies、user_id）写回 option.auth。
         默认幂等（force=False）：若当前目标端所需的登录态已就绪，则直接跳过网络请求。
+        传入 client 时，会将最新登录态同步到该客户端实例（若未显式指定 impl，自动沿用 client 的端类型）。
         """
         u = self.auth.get('username')
         p = self.auth.get('password')
         ExceptionTool.require_true(bool(u), '用户名不能为空')
         ExceptionTool.require_true(bool(p), '密码不能为空')
 
-        target_impl = impl or self.client.impl
+        target_impl = impl if impl is not None else (getattr(client, 'client_key', None) or self.client.impl)
         if isinstance(target_impl, type):
             target_impl = target_impl.client_key
         is_api = self.client_key_is_given_type(target_impl, JmApiClient)
 
         if not force and self._is_auth_logged_in(is_api):
+            if client is not None:
+                self.sync_client_auth(client)
             return None
 
         with self._auth_sync_lock:
             if not force and self._is_auth_logged_in(is_api):
+                if client is not None:
+                    self.sync_client_auth(client)
                 return None
-            client = self.new_jm_client(impl=impl)
-            resp = client.login(u, p)
+            login_client = self.new_jm_client(impl=target_impl)
+            resp = login_client.login(u, p)
             # noinspection protected-member
             self.update_auth(
-                cookies=dict(client['cookies']),
-                user_id=client._user_id,
+                cookies=dict(login_client['cookies']),
+                user_id=login_client._user_id,
             )
+            if client is not None:
+                self.sync_client_auth(client)
             return resp
 
     async def login_with_option_auth_async(self,
                                            impl=None,
                                            force: bool = False,
+                                           client=None,
                                            ):
         """
         使用 option.auth 的账号密码执行异步登录，并将登录态（cookies、user_id）写回 option.auth。
         默认幂等（force=False）：若当前目标端所需的登录态已就绪，则直接跳过网络请求。
+        传入 client 时，会将最新登录态原地同步到该异步客户端实例（保留现有连接池，无需关闭重建）。
         """
         u = self.auth.get('username')
         p = self.auth.get('password')
         ExceptionTool.require_true(bool(u), '用户名不能为空')
         ExceptionTool.require_true(bool(p), '密码不能为空')
 
-        client = self.new_jm_async_client(impl=impl)
-        is_api = client.is_api()
+        target_impl = impl if impl is not None else (getattr(client, 'client_key', None) if client is not None else None)
+        login_client = self.new_jm_async_client(impl=target_impl)
+        is_api = login_client.is_api()
 
         if not force and self._is_auth_logged_in(is_api):
+            if client is not None:
+                self.sync_client_auth(client)
             return None
 
         async with self._get_auth_async_lock():
             if not force and self._is_auth_logged_in(is_api):
+                if client is not None:
+                    self.sync_client_auth(client)
                 return None
-            async with client:
-                resp = await client.login(u, p)
+            async with login_client:
+                resp = await login_client.login(u, p)
                 # noinspection unresolved-references
                 self.update_auth(
-                    cookies=dict(client['cookies']),
-                    user_id=client._user_id,
+                    cookies=dict(login_client['cookies']),
+                    user_id=login_client._user_id,
                 )
-                return resp
+            if client is not None:
+                self.sync_client_auth(client)
+            return resp
+
+    def sync_client_auth(self, client):
+        """
+        将当前 option.auth（与旧配置 cookies 合并后）同步到指定的同步或异步客户端实例。
+        适用于复用通过 new_jm_client / new_jm_async_client 创建的长驻客户端，无需关闭或重建连接池。
+        """
+        if client is None:
+            return client
+        merged_cookies = self.resolve_auth_cookies()
+        if merged_cookies:
+            client['cookies'] = merged_cookies
+        client._username = self.auth.get('username')
+        client._user_id = self.auth.get('user_id')
+        return client
 
     def _sync_cached_client_auth(self):
         cached_client = self.__dict__.get('__cache_build_jm_client__')
         if cached_client is not None:
-            merged_cookies = self.resolve_auth_cookies()
-            if merged_cookies:
-                cached_client['cookies'] = merged_cookies
-            cached_client._username = self.auth.get('username')
-            cached_client._user_id = self.auth.get('user_id')
+            self.sync_client_auth(cached_client)
 
     def update_auth(self,
                     cookies: Optional[dict] = None,
