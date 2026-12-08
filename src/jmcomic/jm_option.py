@@ -640,17 +640,21 @@ class JmOption:
         """
         使用 option.auth 的账号密码执行同步登录，并将登录态（cookies、user_id）写回 option.auth。
         默认幂等（force=False）：若当前目标端所需的登录态已就绪，则直接跳过网络请求。
-        传入 client 时，会将最新登录态同步到该客户端实例（若未显式指定 impl，自动沿用 client 的端类型）。
+        优先级：若传入 client，则直接使用该 client 执行登录并同步登录态（忽略 impl）；
+        未传入 client 时，按 impl（默认 option.client.impl）新建临时客户端执行登录。
         """
         u = self.auth.get('username')
         p = self.auth.get('password')
         ExceptionTool.require_true(bool(u), '用户名不能为空')
         ExceptionTool.require_true(bool(p), '密码不能为空')
 
-        target_impl = impl if impl is not None else (getattr(client, 'client_key', None) or self.client.impl)
-        if isinstance(target_impl, type):
-            target_impl = target_impl.client_key
-        is_api = self.client_key_is_given_type(target_impl, JmApiClient)
+        if client is not None:
+            is_api = client.is_api()
+        else:
+            target_impl = impl if impl is not None else self.client.impl
+            if isinstance(target_impl, type):
+                target_impl = target_impl.client_key
+            is_api = self.client_key_is_given_type(target_impl, JmApiClient)
 
         if not force and self._is_auth_logged_in(is_api):
             if client is not None:
@@ -662,7 +666,7 @@ class JmOption:
                 if client is not None:
                     self.sync_client_auth(client)
                 return None
-            login_client = self.new_jm_client(impl=target_impl)
+            login_client = client if client is not None else self.new_jm_client(impl=target_impl)
             resp = login_client.login(u, p)
             # noinspection protected-member
             self.update_auth(
@@ -681,16 +685,20 @@ class JmOption:
         """
         使用 option.auth 的账号密码执行异步登录，并将登录态（cookies、user_id）写回 option.auth。
         默认幂等（force=False）：若当前目标端所需的登录态已就绪，则直接跳过网络请求。
-        传入 client 时，会将最新登录态原地同步到该异步客户端实例（保留现有连接池，无需关闭重建）。
+        优先级：若传入 client，则直接使用该 client 执行登录并保留现有连接池（忽略 impl）；
+        未传入 client 时，按 impl（默认 option.client.impl）新建临时异步客户端并在登录后关闭。
         """
         u = self.auth.get('username')
         p = self.auth.get('password')
         ExceptionTool.require_true(bool(u), '用户名不能为空')
         ExceptionTool.require_true(bool(p), '密码不能为空')
 
-        target_impl = impl if impl is not None else (getattr(client, 'client_key', None) if client is not None else None)
-        login_client = self.new_jm_async_client(impl=target_impl)
-        is_api = login_client.is_api()
+        if client is not None:
+            is_api = client.is_api()
+            temp_client = None
+        else:
+            temp_client = self.new_jm_async_client(impl=impl)
+            is_api = temp_client.is_api()
 
         if not force and self._is_auth_logged_in(is_api):
             if client is not None:
@@ -702,15 +710,23 @@ class JmOption:
                 if client is not None:
                     self.sync_client_auth(client)
                 return None
-            async with login_client:
-                resp = await login_client.login(u, p)
+            if client is not None:
+                resp = await client.login(u, p)
                 # noinspection unresolved-references
                 self.update_auth(
-                    cookies=dict(login_client['cookies']),
-                    user_id=login_client._user_id,
+                    cookies=dict(client['cookies']),
+                    user_id=client._user_id,
                 )
-            if client is not None:
                 self.sync_client_auth(client)
+                return resp
+
+            async with temp_client:
+                resp = await temp_client.login(u, p)
+                # noinspection unresolved-references
+                self.update_auth(
+                    cookies=dict(temp_client['cookies']),
+                    user_id=temp_client._user_id,
+                )
             return resp
 
     def sync_client_auth(self, client):

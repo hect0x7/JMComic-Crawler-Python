@@ -303,7 +303,7 @@ class JmHtmlClient(AbstractJmClient):
                            album_id,
                            folder_id='0',
                            ):
-        resp = self.post(
+        resp = self.get_html_ajax(
             '/ajax/favorite_album',
             data={
                 'album_id': str(album_id),
@@ -329,7 +329,7 @@ class JmHtmlClient(AbstractJmClient):
                               album_id,
                               folder_id='0',
                               ):
-        resp = self.post(
+        resp = self.get_html_ajax(
             '/ajax/delete_favorite_album',
             data={
                 'album_id': str(album_id),
@@ -549,8 +549,9 @@ class JmHtmlClient(AbstractJmClient):
         :return: JmJsonResp
         """
         daily_id = self.get_or_fetch_daily_id(daily_id)
-        resp = self.get(
+        resp = self.get_html_ajax(
             '/ajax/user_daily_event',
+            get=True,
             params={'daily_id': daily_id},
         )
         ret = JmJsonResp(resp)
@@ -574,7 +575,7 @@ class JmHtmlClient(AbstractJmClient):
         :return: JmDailyCheckinResp
         """
         daily_id = self.get_or_fetch_daily_id(daily_id)
-        resp = self.post(
+        resp = self.get_html_ajax(
             '/ajax/user_daily_sign',
             data={
                 'daily_id': daily_id,
@@ -601,23 +602,12 @@ class JmHtmlClient(AbstractJmClient):
 
         return JmDailyCheckinResp(resp, code, msg, res)
 
-    def get(self, url, **kwargs):
-        resp = super().get(url, **kwargs)
-        if not kwargs.get('is_image', False):
-            self.check_auth_expired(resp, url)
-        return resp
-
-    def post(self, url, **kwargs):
-        resp = super().post(url, **kwargs)
-        if not kwargs.get('is_image', False):
-            self.check_auth_expired(resp, url)
-        return resp
-
     def get_jm_html(self, url, require_200=True, **kwargs):
         """
         请求禁漫网页的入口
         """
         resp = self.get(url, **kwargs)
+        self.check_html_auth_expired(resp, url)
 
         if require_200 is True and resp.status_code != 200:
             # 检查是否是特殊的状态码（JmModuleConfig.JM_ERROR_STATUS_CODE）
@@ -629,6 +619,14 @@ class JmHtmlClient(AbstractJmClient):
         # 检查请求是否成功
         self.require_resp_success_else_raise(resp, url)
 
+        return resp
+
+    def get_html_ajax(self, url, get=False, **kwargs):
+        """
+        请求禁漫网页端 AJAX 接口的入口
+        """
+        resp = self.get(url, **kwargs) if get else self.post(url, **kwargs)
+        self.check_ajax_auth_expired(resp, url)
         return resp
 
     def update_request_with_specify_domain(self, kwargs: dict, domain: Optional[str], is_image=False):
@@ -691,7 +689,7 @@ class JmHtmlClient(AbstractJmClient):
                (f' to ({comment_id})' if comment_id is not None else '')
                )
 
-        resp = self.post('/ajax/album_comment', data=data)
+        resp = self.get_html_ajax('/ajax/album_comment', data=data)
 
         ret = JmAlbumCommentResp(resp)
         ret.require_success()
@@ -706,7 +704,7 @@ class JmHtmlClient(AbstractJmClient):
                          with_ad_wcm=1,
                          need_total=True,
                          ) -> JmAlbumCommentPage:
-        resp = self.post(
+        resp = self.get_html_ajax(
             self.API_ALBUM_PAGINATION,
             data={
                 'video_id': JmcomicText.parse_to_jm_id(jm_id),
@@ -729,7 +727,7 @@ class JmHtmlClient(AbstractJmClient):
                          page=1,
                          with_ad_wcm=1,
                          ) -> JmAlbumCommentPage:
-        resp = self.post(
+        resp = self.get_html_ajax(
             self.API_FORUM,
             data={
                 'page': page,
@@ -741,10 +739,10 @@ class JmHtmlClient(AbstractJmClient):
         return JmPageTool.parse_html_to_album_comment_page(ret.model(), page)
 
     @classmethod
-    def check_auth_expired(cls, resp, url: str):
+    def check_html_auth_expired(cls, resp, url: str):
         """
-        检查网页端响应是否表示未登录或登录态已失效：
-        - HTTP 401
+        检查网页端 HTML 页面响应是否表示未登录或登录态已失效：
+        - 非 /login 请求返回 HTTP 401
         - 非 /login 请求被重定向到 /login
         """
         req_path = urlsplit(str(url)).path.rstrip('/')
@@ -769,6 +767,30 @@ class JmHtmlClient(AbstractJmClient):
                 )
 
     @classmethod
+    def check_ajax_auth_expired(cls, resp, url: str):
+        """
+        检查网页端 AJAX 接口响应是否表示未登录或登录态已失效：
+        - HTTP 401
+        - 被重定向到 /login
+        """
+        if getattr(resp, 'status_code', None) == 401:
+            ExceptionTool.raises_resp(
+                f'未登录或登录状态已失效，AJAX接口返回HTTP 401，URL=[{resp.url}]',
+                resp,
+                AuthExpiredException,
+            )
+
+        if getattr(resp, 'redirect_count', 0) > 0:
+            resp_url: str = str(resp.url)
+            resp_path = urlsplit(resp_url).path.rstrip('/')
+            if resp_path == '/login':
+                ExceptionTool.raises_resp(
+                    f'未登录或登录状态已失效，AJAX请求 [{url}] 被重定向到登录页 [{resp_url}]',
+                    resp,
+                    AuthExpiredException,
+                )
+
+    @classmethod
     def require_resp_success_else_raise(cls, resp, url: str):
         """
         :param resp: 响应对象
@@ -777,7 +799,7 @@ class JmHtmlClient(AbstractJmClient):
         resp_url: str = str(resp.url)
 
         # 0. 是否未登录或登录态已失效（401 或重定向到 /login）
-        cls.check_auth_expired(resp, url)
+        cls.check_html_auth_expired(resp, url)
 
         # 1. 是否是特殊的内容
         cls.check_special_text(resp)

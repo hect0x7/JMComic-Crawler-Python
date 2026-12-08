@@ -261,8 +261,8 @@ class TestAuthExpiredAndEmptyData(unittest.TestCase):
         asyncio.run(_run_async())
         self.assertEqual(len(async_calls), 1)
 
-    def test_html_ajax_get_post_auth_expired_and_exclusions_sync_and_async(self):
-        # 1. 同步 HTML AJAX POST 401 -> AuthExpiredException 且不重试
+    def test_html_ajax_and_raw_get_post_isolation_sync_and_async(self):
+        # 1. 同步 HTML AJAX 走 get_html_ajax -> 401 抛 AuthExpiredException 且不重试；底层 get/post 保持纯净
         sync_401_calls = []
 
         def sync_401(_m, url, **_kw):
@@ -285,25 +285,25 @@ class TestAuthExpiredAndEmptyData(unittest.TestCase):
         self.assertEqual(len(sync_401_calls), 1)
 
         with self.assertRaises(AuthExpiredException):
-            hcli_401.get('/ajax/user_daily_event')
+            hcli_401.get_daily(daily_id='1')
         self.assertEqual(len(sync_401_calls), 2)
+
+        with self.assertRaises(AuthExpiredException):
+            hcli_401.get_html_ajax('/ajax/custom', get=True)
+        self.assertEqual(len(sync_401_calls), 3)
+
+        # 底层 get / post 保持纯净，不主动抛 AuthExpiredException
+        raw_get_resp = hcli_401.get('/ajax/user_daily_event')
+        self.assertEqual(raw_get_resp.status_code, 401)
+        raw_post_resp = hcli_401.post('/ajax/user_daily_sign', data={'daily_id': '1'})
+        self.assertEqual(raw_post_resp.status_code, 401)
 
         # /login 401 不误判为 AuthExpiredException
         with self.assertRaises(ResponseUnexpectedException) as login_ctx:
             hcli_401.login('tester', 'bad_pwd')
         self.assertNotIsInstance(login_ctx.exception, AuthExpiredException)
 
-        # is_image=True 401 不误判为 AuthExpiredException
-        hcli_img = JmHtmlClient(
-            postman=_DummyPostman(sync_401),
-            domain_list=['h1.example.com'],
-            retry_times=0,
-        )
-        with self.assertRaises(Exception) as img_ctx:
-            hcli_img.get('https://cdn.example.com/media/photos/123456/00001.jpg', is_image=True)
-        self.assertNotIsInstance(img_ctx.exception, AuthExpiredException)
-
-        # 2. 同步 HTML AJAX POST 重定向到 /login -> AuthExpiredException
+        # 2. 同步 HTML AJAX 重定向到 /login -> AuthExpiredException；底层 post 保持纯净
         def sync_redirect(_m, url, **_kw):
             return SimpleNamespace(
                 status_code=200,
@@ -320,8 +320,9 @@ class TestAuthExpiredAndEmptyData(unittest.TestCase):
         )
         with self.assertRaises(AuthExpiredException):
             hcli_redir.add_favorite_album('123456')
+        self.assertEqual(hcli_redir.post('/ajax/favorite_album').url, 'https://h1.example.com/login')
 
-        # 3. 异步 HTML AJAX POST 401 / 重定向到 /login / /login 排除 / is_image 排除
+        # 3. 异步 HTML AJAX 401 / 重定向到 /login / 底层 get/post 保持纯净 / login 排除
         async_401_calls = []
 
         def async_401(_m, url, **_kw):
@@ -350,18 +351,20 @@ class TestAuthExpiredAndEmptyData(unittest.TestCase):
         ahcli_redir._session = _DummyAsyncSession(sync_redirect)
         ahcli_redir._has_setup = True
 
-        ahcli_img = AsyncJmHtmlClient(
-            option=JmOption.default(),
-            domain_list=['h1.example.com'],
-            retry_times=0,
-        )
-        ahcli_img._session = _DummyAsyncSession(async_401)
-        ahcli_img._has_setup = True
-
         async def _run_ajax():
             with self.assertRaises(AuthExpiredException):
                 await ahcli_401.daily_checkin(daily_id='1')
             self.assertEqual(len(async_401_calls), 1)
+
+            with self.assertRaises(AuthExpiredException):
+                await ahcli_401.get_daily(daily_id='1')
+            self.assertEqual(len(async_401_calls), 2)
+
+            # 底层 async get/post 保持纯净
+            a_raw_get = await ahcli_401.get('/ajax/user_daily_event')
+            self.assertEqual(a_raw_get.status_code, 401)
+            a_raw_post = await ahcli_redir.post('/ajax/favorite_album')
+            self.assertEqual(a_raw_post.url, 'https://h1.example.com/login')
 
             with self.assertRaises(AuthExpiredException):
                 await ahcli_redir.add_favorite_album('123456')
@@ -370,34 +373,35 @@ class TestAuthExpiredAndEmptyData(unittest.TestCase):
                 await ahcli_401.login('tester', 'bad_pwd')
             self.assertNotIsInstance(a_login_ctx.exception, AuthExpiredException)
 
-            with self.assertRaises(Exception) as a_img_ctx:
-                await ahcli_img.get('https://cdn.example.com/media/photos/123456/00001.jpg', is_image=True)
-            self.assertNotIsInstance(a_img_ctx.exception, AuthExpiredException)
-
         asyncio.run(_run_ajax())
 
     def test_sync_client_auth_and_login_with_option_auth_refresh_existing_clients(self):
         from unittest.mock import patch
 
-        # 1. 同步独立客户端：login_with_option_auth(force=True, client=old_client) 原地刷新
+        # 1. 同步独立客户端：传入 client 时直接使用该 client 登录（优先于 impl，保留自定义域名）
         opt = JmOption.construct({
             'auth': {'username': 'sync_u', 'password': 'sync_p', 'cookies': {'AVS': 'old_avs'}},
-            'client': {'impl': 'api', 'domain': ['api.example.com']},
+            'client': {'impl': 'api', 'domain': ['retired.example.com']},
         })
+        sync_login_clients = []
 
         def fake_sync_login(cli_self, u, p, *args, **kwargs):
+            sync_login_clients.append(cli_self)
             cli_self['cookies'] = {'AVS': 'fresh_sync_avs'}
             cli_self._username = u
             cli_self._user_id = '8001'
 
         with patch.object(JmApiClient, 'after_init', lambda s: None), \
                 patch.object(JmApiClient, 'login', fake_sync_login):
-            old_cli = opt.new_jm_client()
+            old_cli = opt.new_jm_client(domain_list=['working.example.com'])
             another_cli = opt.new_jm_client()
             self.assertEqual(old_cli['cookies']['AVS'], 'old_avs')
             self.assertIsNone(old_cli._user_id)
 
-            opt.login_with_option_auth(force=True, client=old_cli)
+            # 同时传 impl='html' 和 client=old_cli 时，client 优先，直接用 old_cli 及其自定义域名登录
+            opt.login_with_option_auth(impl='html', force=True, client=old_cli)
+            self.assertEqual(sync_login_clients, [old_cli])
+            self.assertEqual(old_cli.domain_list, ['working.example.com'])
             self.assertEqual(old_cli['cookies']['AVS'], 'fresh_sync_avs')
             self.assertEqual(old_cli._user_id, '8001')
             # 未传入的独立客户端不会被静默篡改，显式调用 sync_client_auth 后才同步
@@ -410,16 +414,17 @@ class TestAuthExpiredAndEmptyData(unittest.TestCase):
             stale_cli = opt.new_jm_client(cookies={'AVS': 'stale_local'})
             opt.login_with_option_auth(force=False, client=stale_cli)
             self.assertEqual(stale_cli['cookies']['AVS'], 'fresh_sync_avs')
+            self.assertEqual(len(sync_login_clients), 1)
 
-        # 2. 异步长驻客户端：原地刷新 meta_data 与已打开 _session.cookies，且无需显式传 impl
+        # 2. 异步长驻客户端：传入 client 时直接使用该 client 登录并保留连接池（优先于 impl）
         async_opt = JmOption.construct({
             'auth': {'username': 'async_u', 'password': 'async_p', 'cookies': {'AVS': 'old_async_avs'}},
-            'client': {'impl': 'html', 'domain': ['html.example.com']},
+            'client': {'impl': 'html', 'domain': ['retired-html.example.com']},
         })
-        login_impls = []
+        async_login_clients = []
 
         async def fake_async_api_login(cli_self, u, p, *args, **kwargs):
-            login_impls.append(cli_self.client_key)
+            async_login_clients.append(cli_self)
             cli_self['cookies'] = {'AVS': 'fresh_async_avs'}
             cli_self._username = u
             cli_self._user_id = '9002'
@@ -427,20 +432,23 @@ class TestAuthExpiredAndEmptyData(unittest.TestCase):
         class _FakeCookieSession:
             def __init__(self):
                 self.cookies = {'AVS': 'old_async_avs'}
+                self.closed = False
 
             async def close(self):
-                pass
+                self.closed = True
 
         with patch.object(AsyncJmApiClient, 'login', fake_async_api_login):
             async def _run():
-                # 即使 option.client.impl='html'，传入 API 客户端应自动推断 impl='api'
-                long_lived = async_opt.new_jm_async_client(impl='api')
+                # 即使 option.client.impl='html' 且显式传了 impl='html'，传入 client 时直接复用该 client
+                long_lived = async_opt.new_jm_async_client(impl='api', domain_list=['working-api.example.com'])
                 long_lived._session = _FakeCookieSession()
-                await async_opt.login_with_option_auth_async(force=True, client=long_lived)
+                await async_opt.login_with_option_auth_async(impl='html', force=True, client=long_lived)
                 return long_lived
 
             long_lived = asyncio.run(_run())
-            self.assertEqual(login_impls, ['async_api'])
+            self.assertEqual(async_login_clients, [long_lived])
+            self.assertEqual(long_lived._domain_list, ['working-api.example.com'])
+            self.assertFalse(long_lived._session.closed)
             self.assertEqual(long_lived['cookies']['AVS'], 'fresh_async_avs')
             self.assertEqual(long_lived._session.cookies['AVS'], 'fresh_async_avs')
             self.assertEqual(long_lived._user_id, '9002')

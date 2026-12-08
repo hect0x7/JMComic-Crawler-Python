@@ -465,24 +465,21 @@ class AsyncJmHtmlClient(AbstractAsyncJmClient):
             base_headers.update(latest_headers)
         kwargs['headers'] = base_headers
 
-    async def get(self, url, **kwargs):
-        resp = await super().get(url, **kwargs)
-        if not kwargs.get('is_image', False):
-            JmHtmlClient.check_auth_expired(resp, url)
-        return resp
-
-    async def post(self, url, **kwargs):
-        resp = await super().post(url, **kwargs)
-        if not kwargs.get('is_image', False):
-            JmHtmlClient.check_auth_expired(resp, url)
-        return resp
-
     async def get_jm_html(self, url, require_200=True, **kwargs):
         response = await self.get(url, **kwargs)
+        JmHtmlClient.check_html_auth_expired(response, url)
         if require_200 and response.status_code != 200:
             JmHtmlClient.check_special_http_code(response)
             JmHtmlClient.raise_request_error(response)
         JmHtmlClient.require_resp_success_else_raise(response, url)
+        return response
+
+    async def get_html_ajax(self, url, get=False, **kwargs):
+        """
+        请求禁漫网页端 AJAX 接口的入口
+        """
+        response = await self.get(url, **kwargs) if get else await self.post(url, **kwargs)
+        JmHtmlClient.check_ajax_auth_expired(response, url)
         return response
 
     async def fetch_detail_entity(self, jmid, prefix: str) -> DetailType:
@@ -592,7 +589,7 @@ class AsyncJmHtmlClient(AbstractAsyncJmClient):
         return JmPageTool.parse_html_to_favorite_page(response.text, page)
 
     async def add_favorite_album(self, album_id, folder_id='0', rollback_when_mismatch: bool = True):
-        response = await self.post(
+        response = await self.get_html_ajax(
             '/ajax/favorite_album',
             data={'album_id': str(album_id), 'fid': str(folder_id)},
         )
@@ -606,7 +603,7 @@ class AsyncJmHtmlClient(AbstractAsyncJmClient):
         return response
 
     async def delete_favorite_album(self, album_id, folder_id='0', rollback_when_mismatch: bool = True):
-        response = await self.post('/ajax/delete_favorite_album', data={'album_id': str(album_id)})
+        response = await self.get_html_ajax('/ajax/delete_favorite_album', data={'album_id': str(album_id)})
         result = response.json()
         if result['status'] != 1:
             msg = parse_unicode_escape_text(result['msg'])
@@ -625,7 +622,7 @@ class AsyncJmHtmlClient(AbstractAsyncJmClient):
 
     async def get_daily(self, user_id: str | None = None, daily_id: str | None = None) -> JmJsonResp:
         daily_id = await self.get_or_fetch_daily_id(daily_id)
-        response = await self.get('/ajax/user_daily_event', params={'daily_id': daily_id})
+        response = await self.get_html_ajax('/ajax/user_daily_event', get=True, params={'daily_id': daily_id})
         result = JmJsonResp(response)
         result.require_success()
         return result
@@ -635,7 +632,7 @@ class AsyncJmHtmlClient(AbstractAsyncJmClient):
                             user_id: str | None = None,
                             old_step: int = 1) -> JmDailyCheckinResp:
         daily_id = await self.get_or_fetch_daily_id(daily_id)
-        response = await self.post(
+        response = await self.get_html_ajax(
             '/ajax/user_daily_sign',
             data={'daily_id': daily_id, 'oldStep': str(old_step)},
         )
@@ -675,7 +672,7 @@ class AsyncJmHtmlClient(AbstractAsyncJmClient):
             'album.comment',
             f'{video_id}: [{comment}]' + (f' to ({comment_id})' if comment_id is not None else ''),
         )
-        response = await self.post('/ajax/album_comment', data=data, **kwargs)
+        response = await self.get_html_ajax('/ajax/album_comment', data=data, **kwargs)
         result = JmAlbumCommentResp(response)
         result.require_success()
         jm_log('album.comment', f'{video_id}: [{comment}] ← ({result.model().cid})')
@@ -687,7 +684,7 @@ class AsyncJmHtmlClient(AbstractAsyncJmClient):
                                series=1,
                                with_ad_wcm=1,
                                need_total=True) -> JmAlbumCommentPage:
-        response = await self.post(
+        response = await self.get_html_ajax(
             self.API_ALBUM_PAGINATION,
             data={
                 'video_id': JmcomicText.parse_to_jm_id(jm_id),
@@ -705,7 +702,7 @@ class AsyncJmHtmlClient(AbstractAsyncJmClient):
         return page_result
 
     async def forum_pagination(self, page=1, with_ad_wcm=1) -> JmAlbumCommentPage:
-        response = await self.post(
+        response = await self.get_html_ajax(
             self.API_FORUM,
             data={'page': page, 'with_ad_wcm': with_ad_wcm},
         )
