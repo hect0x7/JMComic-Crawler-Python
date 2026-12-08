@@ -5,11 +5,13 @@ import tempfile
 import unittest
 from concurrent.futures import ThreadPoolExecutor
 from types import SimpleNamespace
+from unittest.mock import patch
 
 from PIL import Image
 
 from jmcomic import (
     AsyncJmcomicClient,
+    JmAsyncDownloader,
     JmImageClient,
     JmImageDetail,
     JmImageResp,
@@ -182,6 +184,159 @@ class TestMemoryImageDecode(unittest.TestCase):
         img1, img2 = asyncio.run(_run())
         self.assertEqual(img1.tobytes(), expected.tobytes())
         self.assertEqual(img2.tobytes(), expected.tobytes())
+
+    def test_get_num_by_url_strips_query_and_skips_gif(self):
+        url_plain = 'https://cdn.example.com/media/photos/450000/00001.webp'
+        url_query = f'{url_plain}?v=1700000000'
+        self.assertEqual(
+            JmImageTool.get_num_by_url(220980, url_query),
+            JmImageTool.get_num_by_url(220980, url_plain),
+        )
+        self.assertEqual(
+            JmImageTool.get_num_by_url(220980, 'https://cdn.example.com/media/photos/450000/00002.GIF?v=123'),
+            0,
+        )
+        self.assertEqual(
+            JmImageTool.get_num_by_url(220980, 'https://cdn.example.com/media/photos/100/00001.webp?v=123'),
+            0,
+        )
+
+    def test_transfer_to_skips_pil_for_gif_and_num_zero_when_suffix_matches(self):
+        fake_raw = b'RAW-BYTES-NOT-EVEN-A-VALID-IMAGE'
+
+        with tempfile.TemporaryDirectory() as tmp:
+            # 1. .GIF?v=... 保存为 .gif（大小写不敏感匹配）直接写原始字节，不调用 open_image
+            gif_resp = JmImageResp(SimpleNamespace(
+                status_code=200,
+                content=fake_raw,
+                text='',
+                url='https://cdn.example.com/media/photos/450000/00002.GIF?v=123',
+            ))
+            gif_path = os.path.join(tmp, '00002.gif')
+            with patch.object(JmImageTool, 'open_image', side_effect=AssertionError('should skip PIL')) as mock_open:
+                gif_resp.transfer_to(gif_path, scramble_id=220980, decode_image=True)
+                mock_open.assert_not_called()
+            with open(gif_path, 'rb') as f:
+                self.assertEqual(f.read(), fake_raw)
+
+            # 2. aid < scramble_id (num == 0) 且后缀一致时直接写原始字节，不调用 open_image
+            no_scramble_resp = JmImageResp(SimpleNamespace(
+                status_code=200,
+                content=fake_raw,
+                text='',
+                url='https://cdn.example.com/media/photos/100/00001.webp?v=456',
+            ))
+            webp_path = os.path.join(tmp, '00001.webp')
+            with patch.object(JmImageTool, 'open_image', side_effect=AssertionError('should skip PIL')) as mock_open:
+                no_scramble_resp.transfer_to(webp_path, scramble_id=220980, decode_image=True)
+                mock_open.assert_not_called()
+            with open(webp_path, 'rb') as f:
+                self.assertEqual(f.read(), fake_raw)
+
+            # 3. num == 0 但目标后缀不一致时，仍经 PIL 转换格式
+            src = _make_striped_image(12, 18)
+            png_bytes = _image_to_bytes(src, 'PNG')
+            convert_resp = JmImageResp(SimpleNamespace(
+                status_code=200,
+                content=png_bytes,
+                text='',
+                url='https://cdn.example.com/media/photos/100/00003.png?v=789',
+            ))
+            jpg_path = os.path.join(tmp, '00003.jpg')
+            convert_resp.transfer_to(jpg_path, scramble_id=220980, decode_image=True)
+            with Image.open(jpg_path) as converted:
+                self.assertEqual(converted.format, 'JPEG')
+                self.assertEqual(converted.size, (12, 18))
+
+    def test_temporary_images_are_closed_after_decode_and_save(self):
+        src = _make_striped_image(16, 35)
+        raw_bytes = _image_to_bytes(src, 'PNG')
+        closed_events = []
+
+        orig_open = JmImageTool.open_image
+        orig_decode = JmImageTool.decode_image
+
+        def tracking_open(fp):
+            img = orig_open(fp)
+            real_close = img.close
+
+            def tracked_close():
+                closed_events.append('src')
+                real_close()
+
+            img.close = tracked_close
+            return img
+
+        def tracking_decode(num, img_src):
+            img = orig_decode(num, img_src)
+            if img is not img_src:
+                real_close = img.close
+
+                def tracked_close():
+                    closed_events.append('decoded')
+                    real_close()
+
+                img.close = tracked_close
+            return img
+
+        with tempfile.TemporaryDirectory() as tmp:
+            # transfer_to 解密分支：同时关闭临时 src 与临时 decoded
+            url = 'https://cdn.example.com/media/photos/450000/00001.png'
+            resp = JmImageResp(SimpleNamespace(status_code=200, content=raw_bytes, text='', url=url))
+            out_path = os.path.join(tmp, 'decoded.png')
+            with patch.object(JmImageTool, 'open_image', side_effect=tracking_open), \
+                    patch.object(JmImageTool, 'decode_image', side_effect=tracking_decode):
+                resp.transfer_to(out_path, scramble_id=220980, decode_image=True)
+            self.assertEqual(closed_events.count('decoded'), 1)
+            self.assertEqual(closed_events.count('src'), 1)
+
+            # save_resp_img(need_convert=True)：关闭临时 opened Image
+            closed_events.clear()
+            jpg_path = os.path.join(tmp, 'converted.jpg')
+            with patch.object(JmImageTool, 'open_image', side_effect=tracking_open):
+                JmImageTool.save_resp_img(resp, jpg_path, need_convert=True)
+            self.assertEqual(closed_events, ['src'])
+
+            # to_decoded_image(num > 0)：关闭临时 src，保留返回的 decoded 可读
+            closed_events.clear()
+            with patch.object(JmImageTool, 'open_image', side_effect=tracking_open):
+                decoded_img = resp.to_decoded_image(scramble_id=220980, decode_image=True)
+            self.assertEqual(closed_events, ['src'])
+            self.assertEqual(decoded_img.size, (16, 35))
+            decoded_img.close()
+
+            # decode_and_save 不关闭调用方传入的 img_src
+            caller_src = _make_striped_image(16, 35)
+            JmImageTool.decode_and_save(6, caller_src, os.path.join(tmp, 'caller.png'))
+            self.assertEqual(caller_src.tobytes(), src.tobytes())
+            caller_src.close()
+
+            # 异步下载器 _decode_and_save 与 _save_raw(need_convert=True) 同样关闭临时 Image
+            closed_events.clear()
+            with patch.object(JmImageTool, 'open_image', side_effect=tracking_open), \
+                    patch.object(JmImageTool, 'decode_image', side_effect=tracking_decode):
+                JmAsyncDownloader._decode_and_save(
+                    raw_bytes, 220980, 450000, '00001', os.path.join(tmp, 'async_decoded.png')
+                )
+            self.assertEqual(closed_events.count('decoded'), 1)
+            self.assertEqual(closed_events.count('src'), 1)
+
+            closed_events.clear()
+            with patch.object(JmImageTool, 'open_image', side_effect=tracking_open):
+                JmAsyncDownloader._save_raw(
+                    raw_bytes, os.path.join(tmp, 'async_converted.jpg'), need_convert=True
+                )
+            self.assertEqual(closed_events, ['src'])
+
+    def test_image_detail_is_gif_case_insensitive(self):
+        detail = JmImageDetail(
+            aid='450000',
+            scramble_id='220980',
+            img_url='https://cdn.example.com/media/photos/450000/00001.GIF',
+            img_file_name='00001',
+            img_file_suffix='.GIF',
+        )
+        self.assertTrue(detail.is_gif)
 
 
 if __name__ == '__main__':

@@ -243,7 +243,7 @@ class JmImageDetail(JmBaseEntity, Downloadable):
 
     @property
     def is_gif(self):
-        return self.img_file_suffix == '.gif'
+        return self.img_file_suffix.lower() == '.gif'
 
     @property
     def download_url(self) -> str:

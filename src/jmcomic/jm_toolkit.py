@@ -1116,10 +1116,37 @@ class JmApiAdaptTool:
 class JmImageTool:
 
     @classmethod
+    def strip_url_query(cls, url: str) -> str:
+        """
+        剥离图片 URL 末尾的查询参数（如 ?v=...）。
+        """
+        index = url.find('?')
+        return url[:index] if index != -1 else url
+
+    @classmethod
+    def save_image_bytes(cls, content: bytes, filepath: str, need_convert=True, ensure_dir=True):
+        """
+        将图片原始字节保存到文件。
+        当 need_convert=False 时直接落盘，跳过 PIL 解析；
+        当 need_convert=True 时经 PIL 解析并按目标后缀转换后保存，显式关闭临时 Image。
+        """
+        if need_convert is False:
+            if ensure_dir:
+                mkdir_if_not_exists(os.path.dirname(filepath))
+            with open(filepath, 'wb') as f:
+                f.write(content)
+        else:
+            img = cls.open_image(content)
+            try:
+                cls.save_image(img, filepath)
+            finally:
+                img.close()
+
+    @classmethod
     def save_resp_img(cls, resp: Any, filepath: str, need_convert=True):
         """
         接收HTTP响应对象，将其保存到图片文件.
-        如果需要改变图片的文件格式，比如 .jpg → .png，则需要指定参数 neet_convert=True.
+        如果需要改变图片的文件格式，比如 .jpg → .png，则需要指定参数 need_convert=True.
         如果不需要改变图片的文件格式，使用 need_convert=False，可以跳过PIL解析图片，效率更高.
 
         :param resp: JmImageResp
@@ -1129,7 +1156,11 @@ class JmImageTool:
         if need_convert is False:
             cls.save_directly(resp, filepath)
         else:
-            cls.save_image(cls.open_image(resp.content), filepath)
+            img = cls.open_image(resp.content)
+            try:
+                cls.save_image(img, filepath)
+            finally:
+                img.close()
 
     @classmethod
     def save_image(cls, image: Image, filepath: str):
@@ -1202,7 +1233,11 @@ class JmImageTool:
         :param decoded_save_path: 解密图片的保存路径
         """
         img_decode = cls.decode_image(num, img_src)
-        cls.save_image(img_decode, decoded_save_path)
+        try:
+            cls.save_image(img_decode, decoded_save_path)
+        finally:
+            if img_decode is not img_src:
+                img_decode.close()
 
     @classmethod
     def open_image(cls, fp: Union[str, bytes]):
@@ -1237,8 +1272,11 @@ class JmImageTool:
     @classmethod
     def get_num_by_url(cls, scramble_id, url) -> int:
         """
-        获得图片分割数
+        获得图片分割数；自动剥离 URL 查询参数，动图（.gif）直接返回 0。
         """
+        url = cls.strip_url_query(url)
+        if url.lower().endswith('.gif'):
+            return 0
         return cls.get_num(
             scramble_id,
             aid=JmcomicText.parse_to_jm_id(url),

@@ -118,7 +118,7 @@ def of_file_suffix(filepath: str, trim_comma=False) -> str:
 
 
 def suffix_not_equal(fp1: str, fp2: str) -> bool:
-    return of_file_suffix(fp1) != of_file_suffix(fp2)
+    return of_file_suffix(fp1).lower() != of_file_suffix(fp2).lower()
 
 
 def files_of_dir(abs_dir_path: str) -> List[str]:

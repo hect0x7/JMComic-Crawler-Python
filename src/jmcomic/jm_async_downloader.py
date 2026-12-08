@@ -269,10 +269,7 @@ class JmAsyncDownloader(BaseDownloader):
                 # 当目标后缀与原图后缀不一致时，需经 PIL 做格式转换。
                 # 与 sync 一致：比较后缀前先剥离 url 的 ?query 部分，避免 query 干扰后缀判定。
                 from .common import suffix_not_equal
-                img_url = image.download_url
-                qi = img_url.find('?')
-                if qi != -1:
-                    img_url = img_url[:qi]
+                img_url = JmImageTool.strip_url_query(image.download_url)
                 need_convert = suffix_not_equal(img_url, img_save_path)
                 await self._run_in_decode_pool(
                     self._save_raw,
@@ -296,7 +293,10 @@ class JmAsyncDownloader(BaseDownloader):
         """
         num = JmImageTool.get_num(scramble_id, aid, img_file_name)
         img_src = JmImageTool.open_image(image_bytes)
-        JmImageTool.decode_and_save(num, img_src, save_path)
+        try:
+            JmImageTool.decode_and_save(num, img_src, save_path)
+        finally:
+            img_src.close()
 
     @staticmethod
     def _save_raw(image_bytes, save_path, need_convert=False):
@@ -306,11 +306,12 @@ class JmAsyncDownloader(BaseDownloader):
         - need_convert=True：经 PIL 按 save_path 后缀做格式转换（对齐 sync save_resp_img）。
         保存目录已由 decide_image_filepath(ensure_exists=True) 创建，此处不重复 makedirs。
         """
-        if need_convert:
-            JmImageTool.save_image(JmImageTool.open_image(image_bytes), save_path)
-        else:
-            with open(save_path, 'wb') as f:
-                f.write(image_bytes)
+        JmImageTool.save_image_bytes(
+            image_bytes,
+            save_path,
+            need_convert=need_convert,
+            ensure_dir=False,
+        )
 
     # ======================================================================
     # 生命周期

@@ -58,6 +58,19 @@ class JmImageResp(JmResp):
             msg += f'，响应数据为空'
         return msg
 
+    def _resolve_decode_plan(self,
+                             scramble_id=None,
+                             decode_image=True,
+                             img_url=None,
+                             ) -> Tuple[str, int]:
+        """
+        解析清理查询参数后的图片 URL 及所需条带分割数（0 表示无需解密）。
+        """
+        clean_url = JmImageTool.strip_url_query(img_url or self.url)
+        if decode_image is False or scramble_id is None:
+            return clean_url, 0
+        return clean_url, JmImageTool.get_num_by_url(scramble_id, clean_url)
+
     def to_decoded_image(self,
                          scramble_id=None,
                          decode_image=True,
@@ -65,19 +78,17 @@ class JmImageResp(JmResp):
                          ) -> Image.Image:
         """
         在内存中解码图片并返回 PIL.Image 对象（不落盘）。
-        与 transfer_to 对称：自动剥离 URL 查询参数、跳过免解密图片（如 .gif 或未提供 scramble_id）。
+        与 transfer_to 对称：自动剥离 URL 查询参数、跳过免解密图片（如 .gif、num == 0 或未提供 scramble_id）。
         """
-        img_url = img_url or self.url
-        index = img_url.find("?")
-        if index != -1:
-            img_url = img_url[0:index]
-
+        _, num = self._resolve_decode_plan(scramble_id, decode_image, img_url)
         img_src = JmImageTool.open_image(self.content)
-        if decode_image is False or scramble_id is None or img_url.lower().endswith('.gif'):
+        if num == 0:
             return img_src
 
-        num = JmImageTool.get_num_by_url(scramble_id, img_url)
-        return JmImageTool.decode_image(num, img_src)
+        try:
+            return JmImageTool.decode_image(num, img_src)
+        finally:
+            img_src.close()
 
     def transfer_to(self,
                     path,
@@ -85,25 +96,22 @@ class JmImageResp(JmResp):
                     decode_image=True,
                     img_url=None,
                     ):
-        img_url = img_url or self.url
-        index = img_url.find("?")
-        if index != -1:
-            img_url = img_url[0:index]
+        clean_url, num = self._resolve_decode_plan(scramble_id, decode_image, img_url)
 
-        if decode_image is False or scramble_id is None:
-            # 不解密图片，直接保存文件
+        if num == 0:
+            # 不解密图片，直接保存文件（后缀一致时跳过 PIL）
             JmImageTool.save_resp_img(
                 self,
                 path,
-                need_convert=suffix_not_equal(img_url, path),
+                need_convert=suffix_not_equal(clean_url, path),
             )
         else:
             # 解密图片并保存文件
-            JmImageTool.decode_and_save(
-                JmImageTool.get_num_by_url(scramble_id, img_url),
-                JmImageTool.open_image(self.content),
-                path,
-            )
+            img_src = JmImageTool.open_image(self.content)
+            try:
+                JmImageTool.decode_and_save(num, img_src, path)
+            finally:
+                img_src.close()
 
 
 class JmJsonResp(JmResp):
@@ -583,13 +591,7 @@ class JmImageClient:
     @classmethod
     def img_is_not_need_to_decode(cls, data_original: str, _resp) -> bool:
         # https://cdn-msp2.18comic.vip/media/photos/498976/00027.gif?v=1697541064
-        query_params_index = data_original.find('?')
-
-        if query_params_index != -1:
-            data_original = data_original[:query_params_index]
-
-        # https://cdn-msp2.18comic.vip/media/photos/498976/00027.gif
-        return data_original.endswith('.gif')
+        return JmImageTool.strip_url_query(data_original).lower().endswith('.gif')
 
     def download_album_cover(self, album_id, save_path: str, size: str = ''):
         self.download_image(
