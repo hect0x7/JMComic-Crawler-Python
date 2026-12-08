@@ -88,8 +88,10 @@ class DirRule:
 
         if parser == cls.parse_f_string_rule:
             from string import Formatter
-            for _, field_name, _, _ in Formatter().parse(rule):
+            for _, field_name, format_spec, _ in Formatter().parse(rule):
                 if field_name and field_name.startswith('P'):
+                    return True
+                if format_spec and cls._is_photo_rule_segment(format_spec, parser):
                     return True
             return False
 

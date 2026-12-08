@@ -465,15 +465,21 @@ class AsyncJmHtmlClient(AbstractAsyncJmClient):
             base_headers.update(latest_headers)
         kwargs['headers'] = base_headers
 
+    async def get(self, url, **kwargs):
+        resp = await super().get(url, **kwargs)
+        if not kwargs.get('is_image', False):
+            JmHtmlClient.check_auth_expired(resp, url)
+        return resp
+
+    async def post(self, url, **kwargs):
+        resp = await super().post(url, **kwargs)
+        if not kwargs.get('is_image', False):
+            JmHtmlClient.check_auth_expired(resp, url)
+        return resp
+
     async def get_jm_html(self, url, require_200=True, **kwargs):
         response = await self.get(url, **kwargs)
         if require_200 and response.status_code != 200:
-            if response.status_code == 401:
-                ExceptionTool.raises_resp(
-                    f'未登录或登录状态已失效，HTTP状态码为401，URL=[{response.url}]',
-                    response,
-                    AuthExpiredException,
-                )
             JmHtmlClient.check_special_http_code(response)
             JmHtmlClient.raise_request_error(response)
         JmHtmlClient.require_resp_success_else_raise(response, url)

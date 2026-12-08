@@ -90,6 +90,14 @@ class TestDirRuleAlbumRootDir(unittest.TestCase):
                 DirRule('Bd/{Aid}_{Ptitle}', tmp).decide_album_root_dir(album),
                 base,
             )
+            self.assertEqual(
+                DirRule('Bd/Atitle/{Atitle:.{Pindex}}', tmp).decide_album_root_dir(album),
+                fix_filepath(os.path.join(base, '测试本子')),
+            )
+            self.assertEqual(
+                DirRule('Bd/{Atitle:.2}/Ptitle', tmp).decide_album_root_dir(album),
+                fix_filepath(os.path.join(base, '测试')),
+            )
 
     def test_zip_album_relative_path_with_prefixed_fstring_dir_rule(self):
         album, photo = _make_album_and_photo()

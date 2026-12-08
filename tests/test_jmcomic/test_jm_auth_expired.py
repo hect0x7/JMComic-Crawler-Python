@@ -261,6 +261,121 @@ class TestAuthExpiredAndEmptyData(unittest.TestCase):
         asyncio.run(_run_async())
         self.assertEqual(len(async_calls), 1)
 
+    def test_html_ajax_get_post_auth_expired_and_exclusions_sync_and_async(self):
+        # 1. 同步 HTML AJAX POST 401 -> AuthExpiredException 且不重试
+        sync_401_calls = []
+
+        def sync_401(_m, url, **_kw):
+            sync_401_calls.append(url)
+            return SimpleNamespace(
+                status_code=401,
+                redirect_count=0,
+                url=url,
+                text='Unauthorized',
+                content=b'Unauthorized',
+            )
+
+        hcli_401 = JmHtmlClient(
+            postman=_DummyPostman(sync_401),
+            domain_list=['h1.example.com', 'h2.example.com'],
+            retry_times=3,
+        )
+        with self.assertRaises(AuthExpiredException):
+            hcli_401.daily_checkin(daily_id='1')
+        self.assertEqual(len(sync_401_calls), 1)
+
+        with self.assertRaises(AuthExpiredException):
+            hcli_401.get('/ajax/user_daily_event')
+        self.assertEqual(len(sync_401_calls), 2)
+
+        # /login 401 不误判为 AuthExpiredException
+        with self.assertRaises(ResponseUnexpectedException) as login_ctx:
+            hcli_401.login('tester', 'bad_pwd')
+        self.assertNotIsInstance(login_ctx.exception, AuthExpiredException)
+
+        # is_image=True 401 不误判为 AuthExpiredException
+        hcli_img = JmHtmlClient(
+            postman=_DummyPostman(sync_401),
+            domain_list=['h1.example.com'],
+            retry_times=0,
+        )
+        with self.assertRaises(Exception) as img_ctx:
+            hcli_img.get('https://cdn.example.com/media/photos/123456/00001.jpg', is_image=True)
+        self.assertNotIsInstance(img_ctx.exception, AuthExpiredException)
+
+        # 2. 同步 HTML AJAX POST 重定向到 /login -> AuthExpiredException
+        def sync_redirect(_m, url, **_kw):
+            return SimpleNamespace(
+                status_code=200,
+                redirect_count=1,
+                url='https://h1.example.com/login',
+                text='<html>login</html>',
+                content=b'<html>login</html>',
+            )
+
+        hcli_redir = JmHtmlClient(
+            postman=_DummyPostman(sync_redirect),
+            domain_list=['h1.example.com'],
+            retry_times=2,
+        )
+        with self.assertRaises(AuthExpiredException):
+            hcli_redir.add_favorite_album('123456')
+
+        # 3. 异步 HTML AJAX POST 401 / 重定向到 /login / /login 排除 / is_image 排除
+        async_401_calls = []
+
+        def async_401(_m, url, **_kw):
+            async_401_calls.append(url)
+            return SimpleNamespace(
+                status_code=401,
+                redirect_count=0,
+                url=url,
+                text='Unauthorized',
+                content=b'Unauthorized',
+            )
+
+        ahcli_401 = AsyncJmHtmlClient(
+            option=JmOption.default(),
+            domain_list=['h1.example.com', 'h2.example.com'],
+            retry_times=3,
+        )
+        ahcli_401._session = _DummyAsyncSession(async_401)
+        ahcli_401._has_setup = True
+
+        ahcli_redir = AsyncJmHtmlClient(
+            option=JmOption.default(),
+            domain_list=['h1.example.com'],
+            retry_times=2,
+        )
+        ahcli_redir._session = _DummyAsyncSession(sync_redirect)
+        ahcli_redir._has_setup = True
+
+        ahcli_img = AsyncJmHtmlClient(
+            option=JmOption.default(),
+            domain_list=['h1.example.com'],
+            retry_times=0,
+        )
+        ahcli_img._session = _DummyAsyncSession(async_401)
+        ahcli_img._has_setup = True
+
+        async def _run_ajax():
+            with self.assertRaises(AuthExpiredException):
+                await ahcli_401.daily_checkin(daily_id='1')
+            self.assertEqual(len(async_401_calls), 1)
+
+            with self.assertRaises(AuthExpiredException):
+                await ahcli_redir.add_favorite_album('123456')
+
+            with self.assertRaises(ResponseUnexpectedException) as a_login_ctx:
+                await ahcli_401.login('tester', 'bad_pwd')
+            self.assertNotIsInstance(a_login_ctx.exception, AuthExpiredException)
+
+            with self.assertRaises(Exception) as a_img_ctx:
+                await ahcli_img.get('https://cdn.example.com/media/photos/123456/00001.jpg', is_image=True)
+            self.assertNotIsInstance(a_img_ctx.exception, AuthExpiredException)
+
+        asyncio.run(_run_ajax())
+
     def test_sync_client_auth_and_login_with_option_auth_refresh_existing_clients(self):
         from unittest.mock import patch
 

@@ -174,8 +174,6 @@ from jmcomic import JmOption
 async def main():
     async with JmOption.default().new_jm_async_client() as cl:
         # 局部登录：仅当前 cl 生效
-        # 若需 option 全局登录，可在创建 client 前调用 await option.login_with_option_auth_async()；
-        # 若 cl 已创建，传 client=cl 可原地刷新登录态（无需关闭重建连接池）
         await cl.login('你的用户名', '你的密码')
 
         # 使用 async for 遍历整个收藏夹的所有页

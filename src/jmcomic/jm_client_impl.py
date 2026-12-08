@@ -601,6 +601,18 @@ class JmHtmlClient(AbstractJmClient):
 
         return JmDailyCheckinResp(resp, code, msg, res)
 
+    def get(self, url, **kwargs):
+        resp = super().get(url, **kwargs)
+        if not kwargs.get('is_image', False):
+            self.check_auth_expired(resp, url)
+        return resp
+
+    def post(self, url, **kwargs):
+        resp = super().post(url, **kwargs)
+        if not kwargs.get('is_image', False):
+            self.check_auth_expired(resp, url)
+        return resp
+
     def get_jm_html(self, url, require_200=True, **kwargs):
         """
         请求禁漫网页的入口
@@ -608,12 +620,6 @@ class JmHtmlClient(AbstractJmClient):
         resp = self.get(url, **kwargs)
 
         if require_200 is True and resp.status_code != 200:
-            if resp.status_code == 401:
-                ExceptionTool.raises_resp(
-                    f'未登录或登录状态已失效，HTTP状态码为401，URL=[{resp.url}]',
-                    resp,
-                    AuthExpiredException,
-                )
             # 检查是否是特殊的状态码（JmModuleConfig.JM_ERROR_STATUS_CODE）
             # 如果是，直接抛出异常
             self.check_special_http_code(resp)
@@ -735,12 +741,43 @@ class JmHtmlClient(AbstractJmClient):
         return JmPageTool.parse_html_to_album_comment_page(ret.model(), page)
 
     @classmethod
+    def check_auth_expired(cls, resp, url: str):
+        """
+        检查网页端响应是否表示未登录或登录态已失效：
+        - HTTP 401
+        - 非 /login 请求被重定向到 /login
+        """
+        req_path = urlsplit(str(url)).path.rstrip('/')
+        if req_path == '/login':
+            return
+
+        if getattr(resp, 'status_code', None) == 401:
+            ExceptionTool.raises_resp(
+                f'未登录或登录状态已失效，HTTP状态码为401，URL=[{resp.url}]',
+                resp,
+                AuthExpiredException,
+            )
+
+        if getattr(resp, 'redirect_count', 0) > 0:
+            resp_url: str = str(resp.url)
+            resp_path = urlsplit(resp_url).path.rstrip('/')
+            if resp_path == '/login':
+                ExceptionTool.raises_resp(
+                    f'未登录或登录状态已失效，请求 [{url}] 被重定向到登录页 [{resp_url}]',
+                    resp,
+                    AuthExpiredException,
+                )
+
+    @classmethod
     def require_resp_success_else_raise(cls, resp, url: str):
         """
         :param resp: 响应对象
         :param url: /photo/12412312
         """
         resp_url: str = str(resp.url)
+
+        # 0. 是否未登录或登录态已失效（401 或重定向到 /login）
+        cls.check_auth_expired(resp, url)
 
         # 1. 是否是特殊的内容
         cls.check_special_text(resp)
@@ -749,17 +786,7 @@ class JmHtmlClient(AbstractJmClient):
         if resp.redirect_count == 0:
             return
 
-        # 2.1 检查是否重定向到登录页（未登录或登录态已失效）
-        req_path = urlsplit(str(url)).path.rstrip('/')
-        resp_path = urlsplit(resp_url).path.rstrip('/')
-        if resp_path == '/login' and req_path != '/login':
-            ExceptionTool.raises_resp(
-                f'未登录或登录状态已失效，请求 [{url}] 被重定向到登录页 [{resp_url}]',
-                resp,
-                AuthExpiredException,
-            )
-
-        # 2.2 检查重定向url是否表示错误网页，即 /error/xxx
+        # 2.1 检查重定向url是否表示错误网页，即 /error/xxx
         if '/error/' not in resp_url:
             return
 
