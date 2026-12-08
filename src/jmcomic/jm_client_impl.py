@@ -756,7 +756,8 @@ class JmHtmlClient(AbstractJmClient):
                 AuthExpiredException,
             )
 
-        if getattr(resp, 'redirect_count', 0) > 0:
+        redirect_count = getattr(resp, 'redirect_count', 0)
+        if isinstance(redirect_count, int) and not isinstance(redirect_count, bool) and redirect_count > 0:
             resp_url: str = str(resp.url)
             resp_path = urlsplit(resp_url).path.rstrip('/')
             if resp_path == '/login':
@@ -780,7 +781,8 @@ class JmHtmlClient(AbstractJmClient):
                 AuthExpiredException,
             )
 
-        if getattr(resp, 'redirect_count', 0) > 0:
+        redirect_count = getattr(resp, 'redirect_count', 0)
+        if isinstance(redirect_count, int) and not isinstance(redirect_count, bool) and redirect_count > 0:
             resp_url: str = str(resp.url)
             resp_path = urlsplit(resp_url).path.rstrip('/')
             if resp_path == '/login':

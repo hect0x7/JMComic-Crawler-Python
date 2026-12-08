@@ -214,8 +214,12 @@ class TestAuthExpiredAndEmptyData(unittest.TestCase):
         with self.assertRaises(AuthExpiredException):
             JmHtmlClient.require_resp_success_else_raise(redirect_resp, '/user/tester/favorite/albums')
 
-        # 2. 本身请求 /login 发生重定向不误报
+        # 2. 本身请求 /login 发生重定向不误报；Mock/None redirect_count 不抛 TypeError
         JmHtmlClient.require_resp_success_else_raise(redirect_resp, '/login')
+        from unittest.mock import Mock
+        JmHtmlClient.check_html_auth_expired(Mock(status_code=200), '/album/123')
+        JmHtmlClient.check_ajax_auth_expired(Mock(status_code=200), '/ajax/user_daily_sign')
+        JmHtmlClient.check_ajax_auth_expired(SimpleNamespace(status_code=200, redirect_count=None, url='https://h1.example.com/ajax'), '/ajax/user_daily_sign')
 
         # 3. 同步 HTML HTTP 401 -> AuthExpiredException 且不重试
         sync_calls = []
