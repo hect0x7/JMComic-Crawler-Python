@@ -8,6 +8,7 @@ from typing import (
     Any, Callable, Dict, Iterable, List,
     Optional, Set, Tuple, Type, Union,
 )
+from urllib.parse import urlsplit
 
 __all__ = [
     'time_stamp',
@@ -105,13 +106,17 @@ def mkdir_if_not_exists(dirpath: str):
         os.makedirs(dirpath, exist_ok=True)
 
 
+def _path_of(filepath: str) -> str:
+    return urlsplit(filepath).path if '://' in filepath else filepath
+
+
 def of_file_name(filepath: str, trim_suffix=False) -> str:
-    name = os.path.basename(filepath)
+    name = os.path.basename(_path_of(filepath))
     return os.path.splitext(name)[0] if trim_suffix else name
 
 
 def of_file_suffix(filepath: str, trim_comma=False) -> str:
-    ext = os.path.splitext(filepath)[1]
+    ext = os.path.splitext(_path_of(filepath))[1]
     return ext.lstrip('.') if trim_comma else ext
 
 

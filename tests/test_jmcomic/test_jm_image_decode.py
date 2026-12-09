@@ -338,6 +338,62 @@ class TestMemoryImageDecode(unittest.TestCase):
         )
         self.assertTrue(detail.is_gif)
 
+    def test_path_tools_handle_url_query_fragment_and_local_hash_paths(self):
+        from jmcomic.common import of_file_name, of_file_suffix, suffix_not_equal
+
+        # URL with query & fragment
+        self.assertEqual(of_file_name('https://x/1.gif?v=1.2#a'), '1.gif')
+        self.assertEqual(of_file_name('https://x/1.gif?v=1.2#a', trim_suffix=True), '1')
+        self.assertEqual(of_file_suffix('https://x/1.gif?v=1.2#a'), '.gif')
+        self.assertEqual(of_file_suffix('https://x/1.gif?v=1.2#a', trim_comma=True), 'gif')
+        self.assertFalse(suffix_not_equal('https://x/1.gif?v=1.2#a', '/d/a #3/1.gif'))
+        self.assertFalse(suffix_not_equal('https://x/00001.JPG?v=9#top', 'D:/comics/番外 #3/00001.jpg'))
+        self.assertTrue(suffix_not_equal('https://x/00001.webp?v=9#top', 'D:/comics/番外 #3/00001.png'))
+
+        # Local path containing '#' is NOT truncated
+        self.assertEqual(of_file_name('D:/comics/番外 #3/00001.jpg'), '00001.jpg')
+        self.assertEqual(of_file_suffix('D:/comics/番外 #3/00001.jpg'), '.jpg')
+        self.assertEqual(of_file_suffix('/d/a #3/noext'), '')
+        self.assertTrue(JmImageClient.img_is_not_need_to_decode('https://cdn.example.com/1.GIF?v=1#frag', None))
+        self.assertFalse(JmImageClient.img_is_not_need_to_decode('https://cdn.example.com/1.webp?v=1.gif', None))
+
+    def test_save_image_bytes_and_wrappers_create_missing_parent_dirs(self):
+        src = _make_striped_image(10, 12)
+        png_bytes = _image_to_bytes(src, 'PNG')
+        resp = SimpleNamespace(content=png_bytes)
+
+        with tempfile.TemporaryDirectory() as tmp:
+            p1 = os.path.join(tmp, 'nested1', 'sub', 'raw.png')
+            JmImageTool.save_image_bytes(png_bytes, p1, need_convert=False)
+            with open(p1, 'rb') as f:
+                self.assertEqual(f.read(), png_bytes)
+
+            p2 = os.path.join(tmp, 'nested2', 'sub', 'conv.jpg')
+            JmImageTool.save_resp_img(resp, p2, need_convert=True)
+            with Image.open(p2) as img:
+                self.assertEqual(img.format, 'JPEG')
+
+            p3 = os.path.join(tmp, 'nested3', 'sub', 'direct.png')
+            JmImageTool.save_directly(resp, p3)
+            with open(p3, 'rb') as f:
+                self.assertEqual(f.read(), png_bytes)
+
+    def test_async_download_album_cover_uses_decode_executor(self):
+        src = _make_striped_image(12, 16)
+        jpg_bytes = _image_to_bytes(src, 'JPEG')
+        client = _FakeAsyncImageClient(jpg_bytes)
+
+        with tempfile.TemporaryDirectory() as tmp:
+            save_path = os.path.join(tmp, 'cover', '422866.jpg')
+
+            async def _run():
+                with ThreadPoolExecutor(max_workers=1) as pool:
+                    await client.download_album_cover('422866', save_path, decode_executor=pool)
+
+            asyncio.run(_run())
+            with open(save_path, 'rb') as f:
+                self.assertEqual(f.read(), jpg_bytes)
+
 
 if __name__ == '__main__':
     unittest.main()

@@ -267,10 +267,8 @@ class JmAsyncDownloader(BaseDownloader):
             else:
                 # 不解密保存。对齐 sync transfer_to(decode_image=False)：
                 # 当目标后缀与原图后缀不一致时，需经 PIL 做格式转换。
-                # 与 sync 一致：比较后缀前先剥离 url 的 ?query 部分，避免 query 干扰后缀判定。
                 from .common import suffix_not_equal
-                img_url = JmImageTool.strip_url_query(image.download_url)
-                need_convert = suffix_not_equal(img_url, img_save_path)
+                need_convert = suffix_not_equal(image.download_url, img_save_path)
                 await self._run_in_decode_pool(
                     self._save_raw,
                     img_bytes,
@@ -304,13 +302,11 @@ class JmAsyncDownloader(BaseDownloader):
         不解密保存。
         - need_convert=False：直接写原始字节（如 .gif，或后缀与原图一致时）。
         - need_convert=True：经 PIL 按 save_path 后缀做格式转换（对齐 sync save_resp_img）。
-        保存目录已由 decide_image_filepath(ensure_exists=True) 创建，此处不重复 makedirs。
         """
         JmImageTool.save_image_bytes(
             image_bytes,
             save_path,
             need_convert=need_convert,
-            ensure_dir=False,
         )
 
     # ======================================================================

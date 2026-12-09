@@ -1116,23 +1116,14 @@ class JmApiAdaptTool:
 class JmImageTool:
 
     @classmethod
-    def strip_url_query(cls, url: str) -> str:
-        """
-        剥离图片 URL 末尾的查询参数（如 ?v=...）。
-        """
-        index = url.find('?')
-        return url[:index] if index != -1 else url
-
-    @classmethod
-    def save_image_bytes(cls, content: bytes, filepath: str, need_convert=True, ensure_dir=True):
+    def save_image_bytes(cls, content: bytes, filepath: str, need_convert=True):
         """
         将图片原始字节保存到文件。
         当 need_convert=False 时直接落盘，跳过 PIL 解析；
         当 need_convert=True 时经 PIL 解析并按目标后缀转换后保存，显式关闭临时 Image。
         """
+        mkdir_if_not_exists(os.path.dirname(filepath))
         if need_convert is False:
-            if ensure_dir:
-                mkdir_if_not_exists(os.path.dirname(filepath))
             with open(filepath, 'wb') as f:
                 f.write(content)
         else:
@@ -1153,14 +1144,7 @@ class JmImageTool:
         :param filepath: 图片文件路径
         :param need_convert: 是否转换图片
         """
-        if need_convert is False:
-            cls.save_directly(resp, filepath)
-        else:
-            img = cls.open_image(resp.content)
-            try:
-                cls.save_image(img, filepath)
-            finally:
-                img.close()
+        return cls.save_image_bytes(resp.content, filepath, need_convert)
 
     @classmethod
     def save_image(cls, image: Image, filepath: str):
@@ -1174,9 +1158,7 @@ class JmImageTool:
 
     @classmethod
     def save_directly(cls, resp, filepath):
-        mkdir_if_not_exists(os.path.dirname(filepath))
-        with open(filepath, 'wb') as f:
-            f.write(resp.content)
+        return cls.save_image_bytes(resp.content, filepath, need_convert=False)
 
     @classmethod
     def decode_image(cls,
@@ -1272,10 +1254,9 @@ class JmImageTool:
     @classmethod
     def get_num_by_url(cls, scramble_id, url) -> int:
         """
-        获得图片分割数；自动剥离 URL 查询参数，动图（.gif）直接返回 0。
+        获得图片分割数；自动兼容带查询参数的 URL，动图（.gif）直接返回 0。
         """
-        url = cls.strip_url_query(url)
-        if url.lower().endswith('.gif'):
+        if of_file_suffix(url).lower() == '.gif':
             return 0
         return cls.get_num(
             scramble_id,

@@ -657,14 +657,12 @@ class JmOption:
             is_api = self.client_key_is_given_type(target_impl, JmApiClient)
 
         if not force and self._is_auth_logged_in(is_api):
-            if client is not None:
-                self.sync_client_auth(client)
+            self.sync_client_auth(client)
             return None
 
         with self._auth_sync_lock:
             if not force and self._is_auth_logged_in(is_api):
-                if client is not None:
-                    self.sync_client_auth(client)
+                self.sync_client_auth(client)
                 return None
             login_client = client if client is not None else self.new_jm_client(impl=target_impl)
             resp = login_client.login(u, p)
@@ -673,8 +671,7 @@ class JmOption:
                 cookies=dict(login_client['cookies']),
                 user_id=login_client._user_id,
             )
-            if client is not None:
-                self.sync_client_auth(client)
+            self.sync_client_auth(client)
             return resp
 
     async def login_with_option_auth_async(self,
@@ -701,32 +698,29 @@ class JmOption:
             is_api = temp_client.is_api()
 
         if not force and self._is_auth_logged_in(is_api):
-            if client is not None:
-                self.sync_client_auth(client)
+            self.sync_client_auth(client)
             return None
 
         async with self._get_auth_async_lock():
             if not force and self._is_auth_logged_in(is_api):
-                if client is not None:
-                    self.sync_client_auth(client)
-                return None
-            if client is not None:
-                resp = await client.login(u, p)
-                # noinspection unresolved-references
-                self.update_auth(
-                    cookies=dict(client['cookies']),
-                    user_id=client._user_id,
-                )
                 self.sync_client_auth(client)
-                return resp
+                return None
 
-            async with temp_client:
-                resp = await temp_client.login(u, p)
+            async def _do_login(target_client):
+                r = await target_client.login(u, p)
                 # noinspection unresolved-references
                 self.update_auth(
-                    cookies=dict(temp_client['cookies']),
-                    user_id=temp_client._user_id,
+                    cookies=dict(target_client['cookies']),
+                    user_id=target_client._user_id,
                 )
+                return r
+
+            if client is not None:
+                resp = await _do_login(client)
+            else:
+                async with temp_client:
+                    resp = await _do_login(temp_client)
+            self.sync_client_auth(client)
             return resp
 
     def sync_client_auth(self, client):

@@ -58,18 +58,17 @@ class JmImageResp(JmResp):
             msg += f'，响应数据为空'
         return msg
 
-    def _resolve_decode_plan(self,
-                             scramble_id=None,
-                             decode_image=True,
-                             img_url=None,
-                             ) -> Tuple[str, int]:
+    def _decode_num(self,
+                    scramble_id=None,
+                    decode_image=True,
+                    img_url=None,
+                    ) -> int:
         """
-        解析清理查询参数后的图片 URL 及所需条带分割数（0 表示无需解密）。
+        计算图片条带分割数（0 表示无需解密）。
         """
-        clean_url = JmImageTool.strip_url_query(img_url or self.url)
         if decode_image is False or scramble_id is None:
-            return clean_url, 0
-        return clean_url, JmImageTool.get_num_by_url(scramble_id, clean_url)
+            return 0
+        return JmImageTool.get_num_by_url(scramble_id, img_url or self.url)
 
     def to_decoded_image(self,
                          scramble_id=None,
@@ -80,7 +79,7 @@ class JmImageResp(JmResp):
         在内存中解码图片并返回 PIL.Image 对象（不落盘）。
         与 transfer_to 对称：自动剥离 URL 查询参数、跳过免解密图片（如 .gif、num == 0 或未提供 scramble_id）。
         """
-        _, num = self._resolve_decode_plan(scramble_id, decode_image, img_url)
+        num = self._decode_num(scramble_id, decode_image, img_url)
         img_src = JmImageTool.open_image(self.content)
         if num == 0:
             return img_src
@@ -96,14 +95,15 @@ class JmImageResp(JmResp):
                     decode_image=True,
                     img_url=None,
                     ):
-        clean_url, num = self._resolve_decode_plan(scramble_id, decode_image, img_url)
+        img_url = img_url or self.url
+        num = self._decode_num(scramble_id, decode_image, img_url)
 
         if num == 0:
             # 不解密图片，直接保存文件（后缀一致时跳过 PIL）
             JmImageTool.save_resp_img(
                 self,
                 path,
-                need_convert=suffix_not_equal(clean_url, path),
+                need_convert=suffix_not_equal(img_url, path),
             )
         else:
             # 解密图片并保存文件
@@ -591,7 +591,7 @@ class JmImageClient:
     @classmethod
     def img_is_not_need_to_decode(cls, data_original: str, _resp) -> bool:
         # https://cdn-msp2.18comic.vip/media/photos/498976/00027.gif?v=1697541064
-        return JmImageTool.strip_url_query(data_original).lower().endswith('.gif')
+        return of_file_suffix(data_original).lower() == '.gif'
 
     def download_album_cover(self, album_id, save_path: str, size: str = ''):
         self.download_image(
@@ -1447,6 +1447,28 @@ class AsyncJmcomicClient:
     async def get_jm_image(self, img_url) -> JmImageResp:
         raise NotImplementedError
 
+    async def _run_in_decode_executor(self, func, *args, decode_executor=None):
+        import asyncio
+        from .jm_runtime import JmAsyncRuntime, JmRuntime
+        from .jm_task_context import JTC, bind_jm_task_context
+
+        if decode_executor is None:
+            runtime = JTC.get_runtime()
+            if isinstance(runtime, JmAsyncRuntime):
+                decode_executor = runtime.executor(JmRuntime.LEVEL_DECODE)
+
+        loop = asyncio.get_running_loop()
+        worker = bind_jm_task_context(func)
+        future = loop.run_in_executor(decode_executor, worker, *args)
+        try:
+            return await asyncio.shield(future)
+        except asyncio.CancelledError:
+            try:
+                await future
+            except BaseException:
+                pass
+            raise
+
     async def get_decoded_image(self,
                                 img_url: str,
                                 scramble_id: Optional[int] = None,
@@ -1457,35 +1479,15 @@ class AsyncJmcomicClient:
         异步获取 JM 图片并在内存中解码，直接返回 PIL.Image 对象（不落盘）。
         解码阶段在线程池中执行，避免阻塞事件循环。
         """
-        import asyncio
-        from .jm_runtime import JmAsyncRuntime, JmRuntime
-        from .jm_task_context import JTC, bind_jm_task_context
-
         resp = await self.get_jm_image(img_url)
         resp.require_success()
-
-        if decode_executor is None:
-            runtime = JTC.get_runtime()
-            if isinstance(runtime, JmAsyncRuntime):
-                decode_executor = runtime.executor(JmRuntime.LEVEL_DECODE)
-
-        loop = asyncio.get_running_loop()
-        worker = bind_jm_task_context(resp.to_decoded_image)
-        future = loop.run_in_executor(
-            decode_executor,
-            worker,
+        return await self._run_in_decode_executor(
+            resp.to_decoded_image,
             scramble_id,
             decode_image,
             img_url,
+            decode_executor=decode_executor,
         )
-        try:
-            return await asyncio.shield(future)
-        except asyncio.CancelledError:
-            try:
-                await future
-            except BaseException:
-                pass
-            raise
 
     async def get_decoded_image_by_detail(self,
                                           image: JmImageDetail,
@@ -1504,34 +1506,14 @@ class AsyncJmcomicClient:
         )
 
     async def download_album_cover(self, album_id, save_path: str, size: str = '', decode_executor=None):
-        import asyncio
-        from .jm_runtime import JmAsyncRuntime, JmRuntime
-        from .jm_task_context import JTC, bind_jm_task_context
-
         img_url = JmcomicText.get_album_cover_url(album_id, size=size)
         resp = await self.get_jm_image(img_url)
         resp.require_success()
-
-        if decode_executor is None:
-            runtime = JTC.get_runtime()
-            if isinstance(runtime, JmAsyncRuntime):
-                decode_executor = runtime.executor(JmRuntime.LEVEL_DECODE)
-
-        loop = asyncio.get_running_loop()
-        worker = bind_jm_task_context(resp.transfer_to)
-        future = loop.run_in_executor(
-            decode_executor,
-            worker,
+        return await self._run_in_decode_executor(
+            resp.transfer_to,
             save_path,
             None,
             False,
             img_url,
+            decode_executor=decode_executor,
         )
-        try:
-            return await asyncio.shield(future)
-        except asyncio.CancelledError:
-            try:
-                await future
-            except BaseException:
-                pass
-            raise
