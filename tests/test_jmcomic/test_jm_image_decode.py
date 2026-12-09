@@ -350,10 +350,15 @@ class TestMemoryImageDecode(unittest.TestCase):
         self.assertFalse(suffix_not_equal('https://x/00001.JPG?v=9#top', 'D:/comics/番外 #3/00001.jpg'))
         self.assertTrue(suffix_not_equal('https://x/00001.webp?v=9#top', 'D:/comics/番外 #3/00001.png'))
 
-        # Local path containing '#' is NOT truncated
+        # Local path containing '#' is NOT truncated, and pathlib.Path is supported
+        from pathlib import Path
         self.assertEqual(of_file_name('D:/comics/番外 #3/00001.jpg'), '00001.jpg')
         self.assertEqual(of_file_suffix('D:/comics/番外 #3/00001.jpg'), '.jpg')
         self.assertEqual(of_file_suffix('/d/a #3/noext'), '')
+        p_obj = Path('path#regression') / 'sub' / 'cover.jpg'
+        self.assertEqual(of_file_name(p_obj), 'cover.jpg')
+        self.assertEqual(of_file_suffix(p_obj), '.jpg')
+        self.assertFalse(suffix_not_equal('https://cdn.example.com/cover.jpg?v=1', p_obj))
         self.assertTrue(JmImageClient.img_is_not_need_to_decode('https://cdn.example.com/1.GIF?v=1#frag', None))
         self.assertFalse(JmImageClient.img_is_not_need_to_decode('https://cdn.example.com/1.webp?v=1.gif', None))
 
@@ -379,12 +384,13 @@ class TestMemoryImageDecode(unittest.TestCase):
                 self.assertEqual(f.read(), png_bytes)
 
     def test_async_download_album_cover_uses_decode_executor(self):
+        from pathlib import Path
         src = _make_striped_image(12, 16)
         jpg_bytes = _image_to_bytes(src, 'JPEG')
         client = _FakeAsyncImageClient(jpg_bytes)
 
         with tempfile.TemporaryDirectory() as tmp:
-            save_path = os.path.join(tmp, 'cover', '422866.jpg')
+            save_path = Path(tmp) / 'cover#dir' / 'sub' / '422866.jpg'
 
             async def _run():
                 with ThreadPoolExecutor(max_workers=1) as pool:

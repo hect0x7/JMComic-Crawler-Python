@@ -107,7 +107,7 @@ except AuthExpiredException as e:
     print(f'登录已失效，需要重新登录')
     client.login("zhangsan", "123")
     album = client.get_album_detail('427413')
-    
+
 except JsonResolveFailException as e:
     print(f'解析json失败')
     # 从e里取出响应对象

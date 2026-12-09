@@ -106,8 +106,9 @@ def mkdir_if_not_exists(dirpath: str):
         os.makedirs(dirpath, exist_ok=True)
 
 
-def _path_of(filepath: str) -> str:
-    return urlsplit(filepath).path if '://' in filepath else filepath
+def _path_of(filepath) -> str:
+    filepath = os.fspath(filepath)
+    return urlsplit(filepath).path if isinstance(filepath, str) and '://' in filepath else filepath
 
 
 def of_file_name(filepath: str, trim_suffix=False) -> str:
