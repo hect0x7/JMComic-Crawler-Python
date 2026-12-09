@@ -499,19 +499,23 @@ class TestAuthExpiredAndEmptyData(unittest.TestCase):
             self.assertEqual(long_lived._session.cookies['AVS'], 'fresh_async_avs')
             self.assertEqual(long_lived._user_id, '9002')
 
-    def test_login_clears_stale_avs_and_restores_on_failure_sync_and_async(self):
-        # 1. 同步 API：发 /login 时旧 AVS 已清除；成功后写入新 AVS；失败时恢复旧 AVS
+    def test_login_clears_stale_avs_and_requests_session_multi_avs_safe(self):
+        from jmcomic.common import RequestsSessionPostman
+
+        # 1. RequestsSessionPostman 存在多条同名 AVS（带 domain 与无 domain）时 clear_cookie 不抛 CookieConflictError
+        sp = RequestsSessionPostman({})
+        sp.session.cookies.set('AVS', 'domain_avs', domain='h1.example.com', path='/')
+        sp.session.cookies.set('AVS', 'plain_avs')
+        sp.session.cookies.set('keep', '1')
+        sp.clear_cookie('AVS')
+        self.assertEqual([c.name for c in sp.session.cookies], ['keep'])
+
+        # 2. 同步 API：发 /login 前已清除旧 AVS，成功后写入新 AVS
         seen_cookies_in_login = []
 
         def sync_api_handler(_m, url, **kwargs):
             seen_cookies_in_login.append(dict(api_cli.get_meta_data('cookies') or {}))
             ts = int(kwargs['headers']['tokenparam'].split(',')[0])
-            if kwargs['data']['password'] == 'bad':
-                return _make_raw_json_resp(
-                    url,
-                    {'code': 401, 'data': [], 'errorMsg': '无效的用户名和/或密码!'},
-                    status_code=401,
-                )
             return _make_raw_json_resp(
                 url,
                 {'code': 200, 'data': _encrypt_api_data({'uid': 77, 's': 'brand_new_avs'}, ts)},
@@ -521,19 +525,12 @@ class TestAuthExpiredAndEmptyData(unittest.TestCase):
         api_cli = _make_offline_api_client(sync_api_handler, domains=['api.example.com'], retry_times=0)
         api_cli['cookies'] = {'AVS': 'stale_avs', 'keep': '1'}
 
-        # 密码错误：发 /login 时不含 AVS，失败后恢复 stale_avs
-        with self.assertRaises(ResponseUnexpectedException):
-            api_cli.login('u', 'bad')
-        self.assertNotIn('AVS', seen_cookies_in_login[0])
-        self.assertEqual(api_cli['cookies']['AVS'], 'stale_avs')
-
-        # 正确密码：发 /login 时不含 AVS，成功后替换为 brand_new_avs
         api_cli.login('u', 'good')
-        self.assertNotIn('AVS', seen_cookies_in_login[1])
+        self.assertNotIn('AVS', seen_cookies_in_login[0])
         self.assertEqual(api_cli['cookies']['AVS'], 'brand_new_avs')
         self.assertEqual(api_cli._user_id, '77')
 
-        # 2. 异步 API：发 /login 时同时清掉 meta_data 与 _session.cookies 里的旧 AVS，失败时恢复
+        # 3. 异步 API：发 /login 前同时清掉 meta_data 与 _session.cookies 里的旧 AVS，成功后写入新 AVS
         async_seen = []
 
         def async_api_handler(_m, url, **kwargs):
@@ -542,12 +539,6 @@ class TestAuthExpiredAndEmptyData(unittest.TestCase):
                 dict(acli._session.cookies),
             ))
             ts = int(kwargs['headers']['tokenparam'].split(',')[0])
-            if kwargs['data']['password'] == 'bad':
-                return _make_raw_json_resp(
-                    url,
-                    {'code': 401, 'data': [], 'errorMsg': '无效的用户名和/或密码!'},
-                    status_code=401,
-                )
             return _make_raw_json_resp(
                 url,
                 {'code': 200, 'data': _encrypt_api_data({'uid': 88, 's': 'async_new_avs'}, ts)},
@@ -560,16 +551,9 @@ class TestAuthExpiredAndEmptyData(unittest.TestCase):
         acli._has_setup = True
 
         async def _run():
-            with self.assertRaises(ResponseUnexpectedException):
-                await acli.login('u', 'bad')
+            await acli.login('u', 'good')
             self.assertNotIn('AVS', async_seen[0][0])
             self.assertNotIn('AVS', async_seen[0][1])
-            self.assertEqual(acli['cookies']['AVS'], 'stale_async_avs')
-            self.assertEqual(acli._session.cookies.get('AVS'), 'stale_async_avs')
-
-            await acli.login('u', 'good')
-            self.assertNotIn('AVS', async_seen[1][0])
-            self.assertNotIn('AVS', async_seen[1][1])
             self.assertEqual(acli['cookies']['AVS'], 'async_new_avs')
             self.assertEqual(acli._session.cookies.get('AVS'), 'async_new_avs')
 

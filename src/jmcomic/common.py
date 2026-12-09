@@ -449,18 +449,10 @@ class Postman:
     def copy(self) -> 'Postman':
         return self.__class__(self.meta_data.copy())
 
-    def pop_cookie(self, key: str):
+    def clear_cookie(self, key: str):
         cookies = self.meta_data.get('cookies')
         if isinstance(cookies, dict):
-            return cookies.pop(key, None)
-        return None
-
-    def set_cookie(self, key: str, value):
-        cookies = self.meta_data.get('cookies')
-        if not isinstance(cookies, dict):
-            cookies = {}
-            self.meta_data['cookies'] = cookies
-        cookies[key] = value
+            cookies.pop(key, None)
 
 
 class SessionPostman(Postman):
@@ -542,13 +534,10 @@ class RequestsSessionPostman(SessionPostman):
     def post(self, url: str, **kwargs):
         return RequestsPostman.normalize_response(super().post(url, **kwargs))
 
-    def pop_cookie(self, key: str):
-        super().pop_cookie(key)
-        return self.session.cookies.pop(key, None)
-
-    def set_cookie(self, key: str, value):
-        super().set_cookie(key, value)
-        self.session.cookies.set(key, value)
+    def clear_cookie(self, key: str):
+        super().clear_cookie(key)
+        for cookie in [c for c in self.session.cookies if c.name == key]:
+            self.session.cookies.clear(cookie.domain, cookie.path, cookie.name)
 
     def before_request(self, kwargs: dict) -> dict:
         kwargs = super().before_request(kwargs)
@@ -575,16 +564,10 @@ class CurlCffiSessionPostman(SessionPostman):
         from curl_cffi import requests
         return requests.Session(**kwargs)
 
-    def pop_cookie(self, key: str):
-        super().pop_cookie(key)
-        val = self.session.cookies.get(key, None)
-        if val is not None:
+    def clear_cookie(self, key: str):
+        super().clear_cookie(key)
+        if self.session.cookies.get(key, None) is not None:
             self.session.cookies.delete(key)
-        return val
-
-    def set_cookie(self, key: str, value):
-        super().set_cookie(key, value)
-        self.session.cookies.set(key, value)
 
 
 class Postmans:

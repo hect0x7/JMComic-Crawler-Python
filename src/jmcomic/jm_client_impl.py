@@ -477,30 +477,27 @@ class JmHtmlClient(AbstractJmClient):
             'submit_login': '',
         }
 
-        # 登录前暂清旧 AVS，避免服务端复用过期 session 而不下发新 AVS；登录失败时恢复旧值
-        old_avs = self.postman.pop_cookie('AVS')
-        try:
-            resp = self.post('/login',
-                             data=data,
-                             allow_redirects=False,
-                             )
+        # 登录前清除旧 AVS，避免服务端复用过期 session 而不下发新 AVS
+        orig_cookies = dict(self.get_meta_data('cookies') or {})
+        self.postman.clear_cookie('AVS')
 
-            if resp.status_code != 200:
-                self.raise_request_error(resp, f'登录失败，状态码为{resp.status_code}')
+        resp = self.post('/login',
+                         data=data,
+                         allow_redirects=False,
+                         )
 
-            res = resp.json()
-            if res.get('status') != 1:
-                errors = res.get('errors') or [res.get('msg', '登录失败')]
-                self.raise_request_error(resp, f'登录失败：{errors[0]}')
-        except BaseException:
-            if old_avs is not None:
-                self.postman.set_cookie('AVS', old_avs)
-            raise
+        if resp.status_code != 200:
+            self.raise_request_error(resp, f'登录失败，状态码为{resp.status_code}')
+
+        res = resp.json()
+        if res.get('status') != 1:
+            errors = res.get('errors') or [res.get('msg', '登录失败')]
+            self.raise_request_error(resp, f'登录失败：{errors[0]}')
 
         new_cookies = dict(resp.cookies)
-        # 兜底：若服务端未返回新 AVS 且此前存在旧 AVS，则保留旧 AVS 避免丢失
-        if 'AVS' not in new_cookies and old_avs is not None:
-            self.postman.set_cookie('AVS', old_avs)
+        # 兜底：若登录成功但服务端未返回新 AVS 且此前存在旧 AVS，则保留原 cookies 避免丢失
+        if 'AVS' not in new_cookies and 'AVS' in orig_cookies:
+            self['cookies'] = orig_cookies
             return resp
 
         self['cookies'] = new_cookies
@@ -1113,19 +1110,14 @@ class JmApiClient(AbstractJmClient):
         }
 
         """
-        # 登录前暂清旧 AVS，避免服务端原样回吐过期 session 导致续登无效；登录失败时恢复旧值
-        old_avs = self.postman.pop_cookie('AVS')
-        try:
-            resp = self.req_api('/login', False, data={
-                'username': username,
-                'password': password,
-            })
-            res_data = resp.res_data
-        except BaseException:
-            if old_avs is not None:
-                self.postman.set_cookie('AVS', old_avs)
-            raise
+        # 登录前清除旧 AVS，避免服务端原样回吐过期 session 导致续登无效
+        self.postman.clear_cookie('AVS')
+        resp = self.req_api('/login', False, data={
+            'username': username,
+            'password': password,
+        })
 
+        res_data = resp.res_data
         cookies = dict(resp.resp.cookies)
         cookies.update({'AVS': res_data['s']})
         self['cookies'] = cookies
