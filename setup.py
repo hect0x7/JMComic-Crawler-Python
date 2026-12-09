@@ -27,7 +27,7 @@ setup(
     package_dir={"": "src"},
     python_requires=">=3.9",
     install_requires=[
-        'curl_cffi',
+        'curl_cffi>=0.11.2',
         'PyYAML',
         'Pillow',
         'pycryptodome',

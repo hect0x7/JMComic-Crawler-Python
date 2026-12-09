@@ -302,6 +302,7 @@ class Test_CheckIn(unittest.TestCase):
     def test_async_api_login_records_user_id(self):
         client = object.__new__(AsyncJmApiClient)
         client.meta_data = {}
+        client._has_setup = True
         client._session = SimpleNamespace(cookies={})
         resp_obj = SimpleNamespace(
             resp=SimpleNamespace(cookies={'session': '1'}),

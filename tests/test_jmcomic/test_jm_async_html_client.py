@@ -318,8 +318,9 @@ class Test_Async_Html_Client(unittest.TestCase):
 
         self.assertIs(result, response)
         self.assertEqual(client._username, 'alice')
-        self.assertEqual(client._session.cookies['AVS'], 'new-avs')
+        self.assertEqual(client['cookies']['AVS'], 'new-avs')
         self.assertEqual(client['cookies']['UID'], '12')
+        self.assertEqual(len(client._session.cookies), 0)
         self.assertIsNone(client.option.client.postman.meta_data.src_dict.get('cookies'))
 
     def test_login_plugin_propagates_to_new_clients_without_polluting_cache(self):
@@ -484,16 +485,19 @@ class Test_Async_Html_Client(unittest.TestCase):
                 plugin.main()
         self.assertEqual(events, ['build_client'])
 
-    def test_login_preserves_existing_avs_when_response_omits_it(self):
+    def test_login_raises_when_response_omits_avs_and_preserves_prior_cookies(self):
+        from jmcomic import ResponseUnexpectedException
+
         client = self.new_client()
-        client['cookies'] = {'AVS': 'old-avs'}
+        client['cookies'] = {'AVS': 'old-avs', 'keep': '1'}
         response = _FakeResponse(json_data={'status': 1, 'msg': 'ok'})
         client.post = AsyncMock(return_value=response)
 
-        self.run_async(client.login('alice', 'secret'))
+        with self.assertRaises(ResponseUnexpectedException):
+            self.run_async(client.login('alice', 'secret'))
 
         self.assertIsNone(client._username)
-        self.assertEqual(client['cookies']['AVS'], 'old-avs')
+        self.assertEqual(client['cookies'], {'AVS': 'old-avs', 'keep': '1'})
 
     def test_cache_and_image_response(self):
         from jmcomic import JmAlbumDetail
@@ -585,11 +589,15 @@ class Test_Async_Html_Client(unittest.TestCase):
         fresh_client['cookies'] = {'AVS': 'pre-session'}
         self.assertIsNone(opt.client.postman.meta_data.src_dict.get('cookies'))
         self.run_async(fresh_client.setup())
-        self.assertEqual(fresh_client._session.cookies.get('AVS'), 'pre-session')
+        self.assertTrue(fresh_client._session.discard_cookies)
+        self.assertEqual(len(fresh_client._session.cookies.jar), 0)
+        self.assertEqual(fresh_client['cookies'], {'AVS': 'pre-session'})
         self.run_async(fresh_client.close())
         self.assertEqual(fresh_client['cookies'], {'AVS': 'pre-session'})
         self.run_async(fresh_client.setup())
-        self.assertEqual(fresh_client._session.cookies.get('AVS'), 'pre-session')
+        self.assertTrue(fresh_client._session.discard_cookies)
+        self.assertEqual(len(fresh_client._session.cookies.jar), 0)
+        self.assertEqual(fresh_client['cookies'], {'AVS': 'pre-session'})
         self.run_async(fresh_client.close())
 
         # 5. new_jm_async_client(True) positional cache parameter compatibility
@@ -699,7 +707,9 @@ class Test_Async_Html_Client(unittest.TestCase):
         self.assertEqual(async_client._username, 'user_b')
         self.run_async(async_client.close())
         self.run_async(async_client.setup())
-        self.assertEqual(async_client._session.cookies.get('AVS'), 'account_b_avs')
+        self.assertTrue(async_client._session.discard_cookies)
+        self.assertEqual(len(async_client._session.cookies.jar), 0)
+        self.assertEqual(async_client['cookies']['AVS'], 'account_b_avs')
         self.assertEqual(async_client._username, 'user_b')
         self.run_async(async_client.close())
 
@@ -841,26 +851,24 @@ class Test_Async_Html_Client(unittest.TestCase):
         with patch.object(JmApiClient, 'after_init', lambda s: None):
             c_api = opt_api.new_jm_client()
             self.assertIsInstance(c_api.postman, CurlCffiSessionPostman)
+            self.assertTrue(c_api.postman.session.discard_cookies)
+            self.assertEqual(len(c_api.postman.session.cookies.jar), 0)
+            self.assertEqual(c_api['cookies'], {'ipcountry': 'HK', 'ipm5': 'init_ipm5'})
             # copy() works without AttributeError on meta_data
             copied_postman = c_api.postman.copy()
             self.assertIsInstance(copied_postman, CurlCffiSessionPostman)
+            self.assertTrue(copied_postman.session.discard_cookies)
+            self.assertEqual(len(copied_postman.session.cookies.jar), 0)
 
-            # Updating client['cookies'] merges into session.cookies rather than wiping ipcountry/ipm5
-            c_api['cookies'] = {'AVS': 'session_avs_1'}
-            cookies_dict = dict(c_api['cookies'])
-            self.assertEqual(cookies_dict.get('ipcountry'), 'HK')
-            self.assertEqual(cookies_dict.get('ipm5'), 'init_ipm5')
-            self.assertEqual(cookies_dict.get('AVS'), 'session_avs_1')
-
-            # Second update overrides AVS while still keeping ipcountry/ipm5
-            c_api['cookies'] = {'AVS': 'session_avs_2'}
-            cookies_dict_2 = dict(c_api['cookies'])
-            self.assertEqual(cookies_dict_2.get('ipcountry'), 'HK')
-            self.assertEqual(cookies_dict_2.get('AVS'), 'session_avs_2')
+            # Updating client['cookies'] writes directly to flat meta_data dict without populating session jar
+            c_api['cookies'] = {'ipcountry': 'HK', 'ipm5': 'init_ipm5', 'AVS': 'session_avs_1'}
+            self.assertEqual(c_api['cookies'], {'ipcountry': 'HK', 'ipm5': 'init_ipm5', 'AVS': 'session_avs_1'})
+            self.assertEqual(len(c_api.postman.session.cookies.jar), 0)
 
             # login_with_option_auth with curl_cffi_session writes merged cookies & user_id back to option.auth
             def fake_session_api_login(client_self, u, p):
-                client_self['cookies'] = {'AVS': 'logged_in_session_avs'}
+                req_cookies = {k: v for k, v in (client_self.get_meta_data('cookies') or {}).items() if k != 'AVS'}
+                client_self['cookies'] = {**req_cookies, 'AVS': 'logged_in_session_avs'}
                 client_self._username = u
                 client_self._user_id = '7788'
 
@@ -919,7 +927,9 @@ class Test_Async_Html_Client(unittest.TestCase):
         self.assertEqual(async_html['cookies']['AVS'], 'async_html_sess_avs')
         self.assertEqual(async_html._username, 'html_sess_u')
         self.run_async(async_html.setup())
-        self.assertEqual(async_html._session.cookies.get('AVS'), 'async_html_sess_avs')
+        self.assertTrue(async_html._session.discard_cookies)
+        self.assertEqual(len(async_html._session.cookies.jar), 0)
+        self.assertEqual(async_html['cookies']['AVS'], 'async_html_sess_avs')
         self.run_async(async_html.close())
 
     def test_copy_option_isolates_configs_while_sharing_auth(self):

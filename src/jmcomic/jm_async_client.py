@@ -190,21 +190,9 @@ class AbstractAsyncJmClient(AsyncJmcomicClient):
 
     def __setitem__(self, key, value):
         if key == 'cookies':
-            cookies = dict(self.meta_data.get('cookies') or {})
-            if value:
-                cookies.update(value)
-            self.meta_data['cookies'] = cookies
-            if self._session is not None and value:
-                self._session.cookies.update(value)
+            self.meta_data['cookies'] = dict(value) if value else {}
             return
         self.meta_data[key] = value
-
-    def clear_cookie(self, key: str):
-        cookies = self.meta_data.get('cookies')
-        if isinstance(cookies, dict):
-            cookies.pop(key, None)
-        if self._session is not None and self._session.cookies.get(key, None) is not None:
-            self._session.cookies.delete(key)
 
     async def _ensure_session(self):
         """懒加载 AsyncSession，确保在 event loop 中初始化"""
@@ -219,6 +207,7 @@ class AbstractAsyncJmClient(AsyncJmcomicClient):
                 'timeout': meta_data.get('timeout') or self._timeout,
                 'impersonate': meta_data.get('impersonate', 'chrome'),
                 'max_clients': max(self._max_clients_hint, 1),
+                'discard_cookies': True,
             }
 
             proxies = meta_data.get('proxies', None)
@@ -230,9 +219,6 @@ class AbstractAsyncJmClient(AsyncJmcomicClient):
 
             if meta_data.get('headers'):
                 kwargs['headers'] = meta_data['headers']
-
-            if meta_data.get('cookies'):
-                kwargs['cookies'] = meta_data['cookies']
 
             # noinspection PyArgumentList
             self._session = AsyncSession(**kwargs)
@@ -347,6 +333,11 @@ class AbstractAsyncJmClient(AsyncJmcomicClient):
                            f'路径: [{req_url}]',
                            f'参数: [{req_kwargs if "login" not in req_url else "#login_form#"}]',
                        ]))
+
+            if req_kwargs.get('cookies') is None:
+                cookies = self.get_meta_data('cookies')
+                if cookies:
+                    req_kwargs['cookies'] = cookies
 
             try:
                 if get:
@@ -474,19 +465,27 @@ class AsyncJmHtmlClient(AbstractAsyncJmClient):
 
     async def get_jm_html(self, url, require_200=True, **kwargs):
         response = await self.get(url, **kwargs)
-        JmHtmlClient.check_html_auth_expired(response, url)
+        JmHtmlClient.raise_if_auth_expired(response, url)
         if require_200 and response.status_code != 200:
             JmHtmlClient.check_special_http_code(response)
             JmHtmlClient.raise_request_error(response)
         JmHtmlClient.require_resp_success_else_raise(response, url)
         return response
 
-    async def get_html_ajax(self, url, get=False, **kwargs):
+    async def get_jm_ajax(self, url, **kwargs):
         """
-        请求禁漫网页端 AJAX 接口的入口
+        请求禁漫网页端 GET AJAX 接口的入口
         """
-        response = await self.get(url, **kwargs) if get else await self.post(url, **kwargs)
-        JmHtmlClient.check_ajax_auth_expired(response, url)
+        response = await self.get(url, **kwargs)
+        JmHtmlClient.raise_if_auth_expired(response, url)
+        return response
+
+    async def post_jm_ajax(self, url, **kwargs):
+        """
+        请求禁漫网页端 POST AJAX 接口的入口
+        """
+        response = await self.post(url, **kwargs)
+        JmHtmlClient.raise_if_auth_expired(response, url)
         return response
 
     async def fetch_detail_entity(self, jmid, prefix: str) -> DetailType:
@@ -553,9 +552,12 @@ class AsyncJmHtmlClient(AbstractAsyncJmClient):
         return JmPageTool.parse_html_to_category_page(response.text, page)
 
     async def login(self, username, password, id_remember='on', login_remember='on'):
-        # 登录前清除旧 AVS，避免服务端复用过期 session 而不下发新 AVS
-        orig_cookies = dict(self.get_meta_data('cookies') or {})
-        self.clear_cookie('AVS')
+        await self.setup()
+        # 仅在本次登录请求中剥离旧 AVS，不修改客户端共享 cookies，避免服务端复用过期 session 且失败时无需回滚
+        req_cookies = {
+            k: v for k, v in (self.get_meta_data('cookies') or {}).items()
+            if k != 'AVS'
+        }
 
         response = await self.post(
             '/login',
@@ -566,6 +568,7 @@ class AsyncJmHtmlClient(AbstractAsyncJmClient):
                 'login_remember': login_remember,
                 'submit_login': '',
             },
+            cookies=req_cookies,
             allow_redirects=False,
         )
         if response.status_code != 200:
@@ -576,11 +579,10 @@ class AsyncJmHtmlClient(AbstractAsyncJmClient):
             JmHtmlClient.raise_request_error(response, f'登录失败：{errors[0]}')
 
         new_cookies = dict(response.cookies)
-        if 'AVS' not in new_cookies and 'AVS' in orig_cookies:
-            self['cookies'] = orig_cookies
-            return response
-        if new_cookies:
-            self['cookies'] = new_cookies
+        if not new_cookies.get('AVS'):
+            JmHtmlClient.raise_request_error(response, '登录失败：响应未返回有效 AVS')
+
+        self['cookies'] = {**req_cookies, **new_cookies}
         self._username = username
         return response
 
@@ -600,7 +602,7 @@ class AsyncJmHtmlClient(AbstractAsyncJmClient):
         return JmPageTool.parse_html_to_favorite_page(response.text, page)
 
     async def add_favorite_album(self, album_id, folder_id='0', rollback_when_mismatch: bool = True):
-        response = await self.get_html_ajax(
+        response = await self.post_jm_ajax(
             '/ajax/favorite_album',
             data={'album_id': str(album_id), 'fid': str(folder_id)},
         )
@@ -614,7 +616,7 @@ class AsyncJmHtmlClient(AbstractAsyncJmClient):
         return response
 
     async def delete_favorite_album(self, album_id, folder_id='0', rollback_when_mismatch: bool = True):
-        response = await self.get_html_ajax('/ajax/delete_favorite_album', data={'album_id': str(album_id)})
+        response = await self.post_jm_ajax('/ajax/delete_favorite_album', data={'album_id': str(album_id)})
         result = response.json()
         if result['status'] != 1:
             msg = parse_unicode_escape_text(result['msg'])
@@ -633,7 +635,7 @@ class AsyncJmHtmlClient(AbstractAsyncJmClient):
 
     async def get_daily(self, user_id: str | None = None, daily_id: str | None = None) -> JmJsonResp:
         daily_id = await self.get_or_fetch_daily_id(daily_id)
-        response = await self.get_html_ajax('/ajax/user_daily_event', get=True, params={'daily_id': daily_id})
+        response = await self.get_jm_ajax('/ajax/user_daily_event', params={'daily_id': daily_id})
         result = JmJsonResp(response)
         result.require_success()
         return result
@@ -643,7 +645,7 @@ class AsyncJmHtmlClient(AbstractAsyncJmClient):
                             user_id: str | None = None,
                             old_step: int = 1) -> JmDailyCheckinResp:
         daily_id = await self.get_or_fetch_daily_id(daily_id)
-        response = await self.get_html_ajax(
+        response = await self.post_jm_ajax(
             '/ajax/user_daily_sign',
             data={'daily_id': daily_id, 'oldStep': str(old_step)},
         )
@@ -683,7 +685,7 @@ class AsyncJmHtmlClient(AbstractAsyncJmClient):
             'album.comment',
             f'{video_id}: [{comment}]' + (f' to ({comment_id})' if comment_id is not None else ''),
         )
-        response = await self.get_html_ajax('/ajax/album_comment', data=data, **kwargs)
+        response = await self.post_jm_ajax('/ajax/album_comment', data=data, **kwargs)
         result = JmAlbumCommentResp(response)
         result.require_success()
         jm_log('album.comment', f'{video_id}: [{comment}] ← ({result.model().cid})')
@@ -695,7 +697,7 @@ class AsyncJmHtmlClient(AbstractAsyncJmClient):
                                series=1,
                                with_ad_wcm=1,
                                need_total=True) -> JmAlbumCommentPage:
-        response = await self.get_html_ajax(
+        response = await self.post_jm_ajax(
             self.API_ALBUM_PAGINATION,
             data={
                 'video_id': JmcomicText.parse_to_jm_id(jm_id),
@@ -713,7 +715,7 @@ class AsyncJmHtmlClient(AbstractAsyncJmClient):
         return page_result
 
     async def forum_pagination(self, page=1, with_ad_wcm=1) -> JmAlbumCommentPage:
-        response = await self.get_html_ajax(
+        response = await self.post_jm_ajax(
             self.API_FORUM,
             data={'page': page, 'with_ad_wcm': with_ad_wcm},
         )
@@ -1023,16 +1025,21 @@ class AsyncJmApiClient(AbstractAsyncJmClient):
 
     async def login(self, username: str, password: str) -> JmApiResp:
         """使用账户密码执行系统登录"""
-        # 登录前清除旧 AVS，避免服务端原样回吐过期 session 导致续登无效
-        self.clear_cookie('AVS')
+        await self.setup()
+        # 仅在本次登录请求中剥离旧 AVS，不修改客户端共享 cookies，避免服务端原样回吐过期 session 且失败时无需回滚
+        req_cookies = {
+            k: v for k, v in (self.get_meta_data('cookies') or {}).items()
+            if k != 'AVS'
+        }
         resp = await self.req_api('/login', False, data={
             'username': username,
             'password': password,
-        })
+        }, cookies=req_cookies)
         res_data = resp.res_data
-        cookies = dict(resp.resp.cookies)
-        cookies.update({'AVS': res_data['s']})
-        self['cookies'] = cookies
+        avs = res_data.get('s')
+        if not avs:
+            ExceptionTool.raises_resp('登录失败：响应未返回有效 AVS', resp)
+        self['cookies'] = {**req_cookies, **dict(resp.resp.cookies), 'AVS': avs}
         self._username = username
         self._user_id = str(res_data['uid']) if 'uid' in res_data else None
         return resp

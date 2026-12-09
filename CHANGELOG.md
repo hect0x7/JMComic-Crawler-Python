@@ -23,6 +23,15 @@
   - 同步与异步请求重试循环遇到 `AuthExpiredException` 与移动端 HTTP 401 时直接短路，不再消耗域名重试次数。
 - `JmOption` 新增 `sync_client_auth(client)` 方法，且 `login_with_option_auth` / `login_with_option_auth_async` 新增可选参数 `client=None`，支持在不关闭重建连接池的情况下原地刷新通过 `new_jm_client` / `new_jm_async_client` 创建的长驻客户端登录态；同步在 `17_login.md` 中补充对应续登示例。
 
+### Changed
+
+- 将依赖 `curl_cffi` 最低版本统一要求为 `>=0.11.2`。
+- `CurlCffiSessionPostman` 与异步 `AsyncSession` 启用 `discard_cookies=True`，不再自动保存服务端下发的 Cookie，统一由客户端 `meta_data['cookies']` 单一来源按请求显式发送，避免多域名轮换时的 `CookieConflict` 与状态不同步；登录请求仅在单次请求中剥离旧 `AVS`，响应缺失有效 `AVS` 时直接抛出异常，不修改失败前的共享 Cookie。
+
+### Removed
+
+- 移除 `RequestsPostman`（`requests`）与 `RequestsSessionPostman`（`requests-session`）：`requests` 自 2.7.11 起已非库依赖，且与网页端响应契约不兼容；请改用 `curl_cffi` / `curl_cffi_session` 或继承 `Postman` 并通过 `Postmans.register(...)` 注册自定义实现。
+
 ### Fixed
 
 - 修复 `DirRule.decide_album_root_dir()` 对含 `{}` 组合写法或固定前缀的本子目录段（如 `Bd/[JM{Aalbum_id}]{Atitle}/Ptitle`、`Bd/{Aid}-{Atitle}/Pindex`）被跳过并退回 `base_dir` 的问题，确保 `album.save_path`、`DownloadManifest`、`ZipPlugin.zip_album` 归档层级及 `DeleteDuplicatedFilesPlugin` 扫描根目录准确一致，且保持旧简写规则完全兼容。

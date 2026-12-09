@@ -31,8 +31,6 @@ __all__ = [
     'ProxyBuilder',
     'Postman',
     'SessionPostman',
-    'RequestsPostman',
-    'RequestsSessionPostman',
     'CurlCffiPostman',
     'CurlCffiSessionPostman',
     'Postmans',
@@ -409,6 +407,23 @@ class ProxyBuilder:
 
 
 class Postman:
+    """
+    HTTP 传输层基类。
+
+    自定义传输实现只需继承本类：
+    1. 定义 ``postman_key``，实现 ``get(url, **kwargs)`` 与 ``post(url, **kwargs)``，
+       在发起请求前通过 ``self.before_request(kwargs)`` 合并 ``self.meta_data``；
+    2. ``self.meta_data``（支持 ``headers`` / ``proxies`` / ``timeout`` / ``impersonate`` /
+       ``cookies``，其中 ``cookies`` 为扁平 ``dict``）、``get_meta_data``、``[]`` 读写与
+       ``copy`` 均由基类提供，无需覆写；
+    3. 上层客户端调用时可能传入 ``headers``、``params``、``data``、``cookies``、
+       ``allow_redirects`` 等关键字参数；
+    4. 通过 ``Postmans.register(CustomPostman)`` 注册后，在配置中将
+       ``client.postman.type`` 设为对应的 ``postman_key`` 即可启用；
+    5. 响应对象需满足最小契约：``status_code: int``、``url``（可 ``str()``）、``text``、
+       ``content``、``json()``、``headers.get('Location')``、``cookies``（可 ``dict()``）、
+       ``redirect_count: int``。
+    """
     postman_key = 'abstract'
 
     @classmethod
@@ -449,100 +464,27 @@ class Postman:
     def copy(self) -> 'Postman':
         return self.__class__(self.meta_data.copy())
 
-    def clear_cookie(self, key: str):
-        cookies = self.meta_data.get('cookies')
-        if isinstance(cookies, dict):
-            cookies.pop(key, None)
-
 
 class SessionPostman(Postman):
     postman_key = 'abstract-session'
+    _per_request_only_keys = ('cookies', 'headers', 'proxies', 'params')
 
     def __init__(self, meta_data: Optional[dict] = None) -> None:
         super().__init__(meta_data)
-        self.session = self.create_session(self.meta_data)
+        session_kwargs = {
+            k: v for k, v in self.meta_data.items()
+            if k not in self._per_request_only_keys
+        }
+        self.session = self.create_session(session_kwargs)
 
     def create_session(self, kwargs: dict):
         raise NotImplementedError
-
-    def before_request(self, kwargs: dict) -> dict:
-        return kwargs
 
     def get(self, url: str, **kwargs):
         return self.session.get(url, **self.before_request(kwargs))
 
     def post(self, url: str, **kwargs):
         return self.session.post(url, **self.before_request(kwargs))
-
-    def get_meta_data(self, key=None, dv=None) -> Any:
-        if key is None:
-            return self.session.__dict__
-        return getattr(self.session, key, dv)
-
-    def __getitem__(self, item):
-        return getattr(self.session, item)
-
-    def __setitem__(self, key, value):
-        if key == 'cookies' and isinstance(value, dict):
-            self.session.cookies.update(value)
-            return
-        setattr(self.session, key, value)
-
-
-class RequestsPostman(Postman):
-    postman_key = 'requests'
-
-    @staticmethod
-    def normalize_response(resp):
-        # 对齐 curl_cffi.Response.redirect_count 契约，避免上层业务代码感知底层传输差异
-        resp.redirect_count = len(resp.history)
-        return resp
-
-    def get(self, url: str, **kwargs):
-        import requests
-        return self.normalize_response(requests.get(url, **self.before_request(kwargs)))
-
-    def post(self, url: str, **kwargs):
-        import requests
-        return self.normalize_response(requests.post(url, **self.before_request(kwargs)))
-
-    def before_request(self, kwargs: dict) -> dict:
-        kwargs = super().before_request(kwargs)
-        kwargs.pop('impersonate', None)
-        return kwargs
-
-
-class RequestsSessionPostman(SessionPostman):
-    postman_key = 'requests-session'
-
-    def create_session(self, kwargs: dict):
-        import requests
-        session = requests.Session()
-        if not kwargs.get('headers'):
-            session.headers.clear()
-        for k, v in kwargs.items():
-            if k == 'impersonate' or v is None:
-                continue
-            if k == 'cookies' and isinstance(v, dict):
-                v = requests.sessions.cookiejar_from_dict(v)
-            setattr(session, k, v)
-        return session
-
-    def get(self, url: str, **kwargs):
-        return RequestsPostman.normalize_response(super().get(url, **kwargs))
-
-    def post(self, url: str, **kwargs):
-        return RequestsPostman.normalize_response(super().post(url, **kwargs))
-
-    def clear_cookie(self, key: str):
-        super().clear_cookie(key)
-        for cookie in [c for c in self.session.cookies if c.name == key]:
-            self.session.cookies.clear(cookie.domain, cookie.path, cookie.name)
-
-    def before_request(self, kwargs: dict) -> dict:
-        kwargs = super().before_request(kwargs)
-        kwargs.pop('impersonate', None)
-        return kwargs
 
 
 class CurlCffiPostman(Postman):
@@ -559,21 +501,27 @@ class CurlCffiPostman(Postman):
 
 class CurlCffiSessionPostman(SessionPostman):
     postman_key = 'curl_cffi_session'
+    # curl_cffi Session.__init__ 接受但 Session.request() 不接受的参数
+    _session_init_only_keys = (
+        'thread', 'use_thread_local_curl', 'base_url', 'trust_env', 'retry',
+        'curl_options', 'curl_infos', 'debug', 'response_class',
+        'raise_for_status', 'cache', 'discard_cookies',
+    )
 
     def create_session(self, kwargs: dict):
         from curl_cffi import requests
-        return requests.Session(**kwargs)
+        session_kwargs = {k: v for k, v in kwargs.items() if k != 'discard_cookies'}
+        return requests.Session(discard_cookies=True, **session_kwargs)
 
-    def clear_cookie(self, key: str):
-        super().clear_cookie(key)
-        if self.session.cookies.get(key, None) is not None:
-            self.session.cookies.delete(key)
+    def before_request(self, kwargs: dict) -> dict:
+        req_kwargs = super().before_request(kwargs)
+        for k in self._session_init_only_keys:
+            req_kwargs.pop(k, None)
+        return req_kwargs
 
 
 class Postmans:
     impl_clazz_dict: Dict[str, Type[Postman]] = {
-        RequestsPostman.postman_key: RequestsPostman,
-        RequestsSessionPostman.postman_key: RequestsSessionPostman,
         CurlCffiPostman.postman_key: CurlCffiPostman,
         CurlCffiSessionPostman.postman_key: CurlCffiSessionPostman,
         'cffi': CurlCffiPostman,
@@ -587,6 +535,11 @@ class Postmans:
     def get_impl_clazz(cls, key: str) -> Type[Postman]:
         clazz = cls.impl_clazz_dict.get(key, None)
         if clazz is None:
+            if key in ('requests', 'requests-session'):
+                raise AssertionError(
+                    f'postman "{key}" 已在 2.7.15 移除，请改用 "curl_cffi" / "curl_cffi_session"，'
+                    f'或继承 Postman 并通过 Postmans.register(...) 注册自定义实现'
+                )
             raise AssertionError(f'key "{key}" not found in registry of {Postman}')
         return clazz
 
@@ -620,9 +573,7 @@ class Postmans:
         if proxies is not None and not isinstance(proxies, dict):
             meta_data['proxies'] = ProxyBuilder.build_by_str(proxies)
 
-        impl_type = data.get('type', 'requests')
-        if impl_type.startswith('requests') and 'impersonate' in meta_data:
-            meta_data.pop('impersonate')
+        impl_type = data.get('type', 'curl_cffi')
 
         clazz = cls.get_impl_clazz(impl_type)
         return clazz(meta_data)

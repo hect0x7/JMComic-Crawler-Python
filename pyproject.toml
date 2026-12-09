@@ -24,7 +24,7 @@ classifiers=[
     "Operating System :: Microsoft :: Windows",
 ]
 dependencies = [
-    "curl-cffi",
+    "curl-cffi>=0.11.2",
     "pillow",
     "pycryptodome",
     "pyyaml",

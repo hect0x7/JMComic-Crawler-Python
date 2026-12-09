@@ -303,7 +303,7 @@ class JmHtmlClient(AbstractJmClient):
                            album_id,
                            folder_id='0',
                            ):
-        resp = self.get_html_ajax(
+        resp = self.post_jm_ajax(
             '/ajax/favorite_album',
             data={
                 'album_id': str(album_id),
@@ -329,7 +329,7 @@ class JmHtmlClient(AbstractJmClient):
                               album_id,
                               folder_id='0',
                               ):
-        resp = self.get_html_ajax(
+        resp = self.post_jm_ajax(
             '/ajax/delete_favorite_album',
             data={
                 'album_id': str(album_id),
@@ -477,12 +477,15 @@ class JmHtmlClient(AbstractJmClient):
             'submit_login': '',
         }
 
-        # 登录前清除旧 AVS，避免服务端复用过期 session 而不下发新 AVS
-        orig_cookies = dict(self.get_meta_data('cookies') or {})
-        self.postman.clear_cookie('AVS')
+        # 仅在本次登录请求中剥离旧 AVS，不修改客户端共享 cookies，避免服务端复用过期 session 且失败时无需回滚
+        req_cookies = {
+            k: v for k, v in (self.get_meta_data('cookies') or {}).items()
+            if k != 'AVS'
+        }
 
         resp = self.post('/login',
                          data=data,
+                         cookies=req_cookies,
                          allow_redirects=False,
                          )
 
@@ -495,12 +498,10 @@ class JmHtmlClient(AbstractJmClient):
             self.raise_request_error(resp, f'登录失败：{errors[0]}')
 
         new_cookies = dict(resp.cookies)
-        # 兜底：若登录成功但服务端未返回新 AVS 且此前存在旧 AVS，则保留原 cookies 避免丢失
-        if 'AVS' not in new_cookies and 'AVS' in orig_cookies:
-            self['cookies'] = orig_cookies
-            return resp
+        if not new_cookies.get('AVS'):
+            self.raise_request_error(resp, '登录失败：响应未返回有效 AVS')
 
-        self['cookies'] = new_cookies
+        self['cookies'] = {**req_cookies, **new_cookies}
         self._username = username
 
         return resp
@@ -553,9 +554,8 @@ class JmHtmlClient(AbstractJmClient):
         :return: JmJsonResp
         """
         daily_id = self.get_or_fetch_daily_id(daily_id)
-        resp = self.get_html_ajax(
+        resp = self.get_jm_ajax(
             '/ajax/user_daily_event',
-            get=True,
             params={'daily_id': daily_id},
         )
         ret = JmJsonResp(resp)
@@ -579,7 +579,7 @@ class JmHtmlClient(AbstractJmClient):
         :return: JmDailyCheckinResp
         """
         daily_id = self.get_or_fetch_daily_id(daily_id)
-        resp = self.get_html_ajax(
+        resp = self.post_jm_ajax(
             '/ajax/user_daily_sign',
             data={
                 'daily_id': daily_id,
@@ -611,7 +611,7 @@ class JmHtmlClient(AbstractJmClient):
         请求禁漫网页的入口
         """
         resp = self.get(url, **kwargs)
-        self.check_html_auth_expired(resp, url)
+        self.raise_if_auth_expired(resp, url)
 
         if require_200 is True and resp.status_code != 200:
             # 检查是否是特殊的状态码（JmModuleConfig.JM_ERROR_STATUS_CODE）
@@ -625,12 +625,20 @@ class JmHtmlClient(AbstractJmClient):
 
         return resp
 
-    def get_html_ajax(self, url, get=False, **kwargs):
+    def get_jm_ajax(self, url, **kwargs):
         """
-        请求禁漫网页端 AJAX 接口的入口
+        请求禁漫网页端 GET AJAX 接口的入口
         """
-        resp = self.get(url, **kwargs) if get else self.post(url, **kwargs)
-        self.check_ajax_auth_expired(resp, url)
+        resp = self.get(url, **kwargs)
+        self.raise_if_auth_expired(resp, url)
+        return resp
+
+    def post_jm_ajax(self, url, **kwargs):
+        """
+        请求禁漫网页端 POST AJAX 接口的入口
+        """
+        resp = self.post(url, **kwargs)
+        self.raise_if_auth_expired(resp, url)
         return resp
 
     def update_request_with_specify_domain(self, kwargs: dict, domain: Optional[str], is_image=False):
@@ -638,7 +646,7 @@ class JmHtmlClient(AbstractJmClient):
             return
 
         latest_headers = kwargs.get('headers', None)
-        base_headers = self.get_meta_data('headers', None) or JmModuleConfig.new_html_headers(domain)
+        base_headers = dict(self.get_meta_data('headers', None) or JmModuleConfig.new_html_headers(domain))
         base_headers.update(latest_headers or {})
         kwargs['headers'] = base_headers
 
@@ -693,7 +701,7 @@ class JmHtmlClient(AbstractJmClient):
                (f' to ({comment_id})' if comment_id is not None else '')
                )
 
-        resp = self.get_html_ajax('/ajax/album_comment', data=data)
+        resp = self.post_jm_ajax('/ajax/album_comment', data=data)
 
         ret = JmAlbumCommentResp(resp)
         ret.require_success()
@@ -708,7 +716,7 @@ class JmHtmlClient(AbstractJmClient):
                          with_ad_wcm=1,
                          need_total=True,
                          ) -> JmAlbumCommentPage:
-        resp = self.get_html_ajax(
+        resp = self.post_jm_ajax(
             self.API_ALBUM_PAGINATION,
             data={
                 'video_id': JmcomicText.parse_to_jm_id(jm_id),
@@ -731,7 +739,7 @@ class JmHtmlClient(AbstractJmClient):
                          page=1,
                          with_ad_wcm=1,
                          ) -> JmAlbumCommentPage:
-        resp = self.get_html_ajax(
+        resp = self.post_jm_ajax(
             self.API_FORUM,
             data={
                 'page': page,
@@ -743,11 +751,11 @@ class JmHtmlClient(AbstractJmClient):
         return JmPageTool.parse_html_to_album_comment_page(ret.model(), page)
 
     @classmethod
-    def check_html_auth_expired(cls, resp, url: str):
+    def raise_if_auth_expired(cls, resp, url: str):
         """
-        检查网页端 HTML 页面响应是否表示未登录或登录态已失效：
+        检查网页端响应（HTML 页面或 AJAX 接口）是否表示未登录或登录态已失效：
         - 非 /login 请求返回 HTTP 401
-        - 非 /login 请求被重定向到 /login
+        - 非 /login 请求最终 URL 路径为 /login
         """
         req_path = urlsplit(str(url)).path.rstrip('/')
         if req_path == '/login':
@@ -760,39 +768,14 @@ class JmHtmlClient(AbstractJmClient):
                 AuthExpiredException,
             )
 
-        if resp.redirect_count != 0:
-            resp_url: str = str(resp.url)
-            resp_path = urlsplit(resp_url).path.rstrip('/')
-            if resp_path == '/login':
-                ExceptionTool.raises_resp(
-                    f'未登录或登录状态已失效，请求 [{url}] 被重定向到登录页 [{resp_url}]',
-                    resp,
-                    AuthExpiredException,
-                )
-
-    @classmethod
-    def check_ajax_auth_expired(cls, resp, url: str):
-        """
-        检查网页端 AJAX 接口响应是否表示未登录或登录态已失效：
-        - HTTP 401
-        - 被重定向到 /login
-        """
-        if resp.status_code == 401:
+        resp_url: str = str(resp.url)
+        resp_path = urlsplit(resp_url).path.rstrip('/')
+        if resp_path == '/login':
             ExceptionTool.raises_resp(
-                f'未登录或登录状态已失效，AJAX接口返回HTTP 401，URL=[{resp.url}]',
+                f'未登录或登录状态已失效，请求 [{url}] 被重定向到登录页 [{resp_url}]',
                 resp,
                 AuthExpiredException,
             )
-
-        if resp.redirect_count != 0:
-            resp_url: str = str(resp.url)
-            resp_path = urlsplit(resp_url).path.rstrip('/')
-            if resp_path == '/login':
-                ExceptionTool.raises_resp(
-                    f'未登录或登录状态已失效，AJAX请求 [{url}] 被重定向到登录页 [{resp_url}]',
-                    resp,
-                    AuthExpiredException,
-                )
 
     @classmethod
     def require_resp_success_else_raise(cls, resp, url: str):
@@ -801,9 +784,6 @@ class JmHtmlClient(AbstractJmClient):
         :param url: /photo/12412312
         """
         resp_url: str = str(resp.url)
-
-        # 0. 是否未登录或登录态已失效（401 或重定向到 /login）
-        cls.check_html_auth_expired(resp, url)
 
         # 1. 是否是特殊的内容
         cls.check_special_text(resp)
@@ -1110,17 +1090,22 @@ class JmApiClient(AbstractJmClient):
         }
 
         """
-        # 登录前清除旧 AVS，避免服务端原样回吐过期 session 导致续登无效
-        self.postman.clear_cookie('AVS')
+        # 仅在本次登录请求中剥离旧 AVS，不修改客户端共享 cookies，避免服务端原样回吐过期 session 且失败时无需回滚
+        req_cookies = {
+            k: v for k, v in (self.get_meta_data('cookies') or {}).items()
+            if k != 'AVS'
+        }
         resp = self.req_api('/login', False, data={
             'username': username,
             'password': password,
-        })
+        }, cookies=req_cookies)
 
         res_data = resp.res_data
-        cookies = dict(resp.resp.cookies)
-        cookies.update({'AVS': res_data['s']})
-        self['cookies'] = cookies
+        avs = res_data.get('s')
+        if not avs:
+            ExceptionTool.raises_resp('登录失败：响应未返回有效 AVS', resp)
+
+        self['cookies'] = {**req_cookies, **dict(resp.resp.cookies), 'AVS': avs}
         self._username = username
         self._user_id = str(res_data['uid']) if 'uid' in res_data else None
 
@@ -1536,7 +1521,7 @@ class JmApiClient(AbstractJmClient):
             if self.get_meta_data('cookies'):
                 return
 
-            self['cookies'] = self.get_cookies()
+            self['cookies'] = dict(self.get_cookies())
 
     @field_cache("APP_COOKIES", obj=JmModuleConfig)
     def get_cookies(self):

@@ -127,7 +127,7 @@ class TestApiResilience(unittest.TestCase):
             client._retry_times = 1
             client._domain_fail_count = {}
             client._image_domain_fail_count = {}
-            client._meta_data = {}
+            client.meta_data = {}
             client._cache = None
 
             async def noop_setup():
@@ -245,7 +245,7 @@ class TestApiResilience(unittest.TestCase):
         client._retry_times = 2
         client._domain_fail_count = {}
         client._image_domain_fail_count = {}
-        client._meta_data = {}
+        client.meta_data = {}
         client._cache = None
 
         async def noop_setup():
