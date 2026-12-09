@@ -23,14 +23,15 @@ def _encrypt_api_data(payload: dict, ts: int) -> str:
     return base64.b64encode(AES.new(key, AES.MODE_ECB).encrypt(raw)).decode('ascii')
 
 
-def _fake_http_resp(url: str, payload: dict, ts: int, status_code: int = 200):
+def _fake_http_resp(url: str, payload: dict, ts: int, status_code: int = 200, redirect_count: int = 0):
     body = json.dumps({'code': 200, 'data': _encrypt_api_data(payload, ts)})
     return SimpleNamespace(
         url=url,
         status_code=status_code,
+        redirect_count=redirect_count,
         text=body,
         content=body.encode('utf-8'),
-        request=SimpleNamespace(url=url),
+        cookies={},
         json=lambda: json.loads(body),
     )
 
@@ -274,7 +275,7 @@ class TestApiResilience(unittest.TestCase):
                 return dv
 
             def get(self, url, **kwargs):
-                return SimpleNamespace(url=url, status_code=200, text='<html>ok</html>', content=b'<html>ok</html>')
+                return SimpleNamespace(url=url, status_code=200, redirect_count=0, text='<html>ok</html>', content=b'<html>ok</html>', cookies={})
 
         sync_client = object.__new__(CustomHtmlClient)
         sync_client.postman = FakePostman()
@@ -295,7 +296,7 @@ class TestApiResilience(unittest.TestCase):
 
         class FakeSession:
             async def get(self, url, **kwargs):
-                return SimpleNamespace(url=url, status_code=200, text='<html>ok</html>', content=b'<html>ok</html>')
+                return SimpleNamespace(url=url, status_code=200, redirect_count=0, text='<html>ok</html>', content=b'<html>ok</html>', cookies={})
 
         async_client = object.__new__(CustomAsyncHtmlClient)
         async_client._session = FakeSession()

@@ -449,6 +449,19 @@ class Postman:
     def copy(self) -> 'Postman':
         return self.__class__(self.meta_data.copy())
 
+    def pop_cookie(self, key: str):
+        cookies = self.meta_data.get('cookies')
+        if isinstance(cookies, dict):
+            return cookies.pop(key, None)
+        return None
+
+    def set_cookie(self, key: str, value):
+        cookies = self.meta_data.get('cookies')
+        if not isinstance(cookies, dict):
+            cookies = {}
+            self.meta_data['cookies'] = cookies
+        cookies[key] = value
+
 
 class SessionPostman(Postman):
     postman_key = 'abstract-session'
@@ -487,13 +500,19 @@ class SessionPostman(Postman):
 class RequestsPostman(Postman):
     postman_key = 'requests'
 
+    @staticmethod
+    def normalize_response(resp):
+        # 对齐 curl_cffi.Response.redirect_count 契约，避免上层业务代码感知底层传输差异
+        resp.redirect_count = len(resp.history)
+        return resp
+
     def get(self, url: str, **kwargs):
         import requests
-        return requests.get(url, **self.before_request(kwargs))
+        return self.normalize_response(requests.get(url, **self.before_request(kwargs)))
 
     def post(self, url: str, **kwargs):
         import requests
-        return requests.post(url, **self.before_request(kwargs))
+        return self.normalize_response(requests.post(url, **self.before_request(kwargs)))
 
     def before_request(self, kwargs: dict) -> dict:
         kwargs = super().before_request(kwargs)
@@ -516,6 +535,20 @@ class RequestsSessionPostman(SessionPostman):
                 v = requests.sessions.cookiejar_from_dict(v)
             setattr(session, k, v)
         return session
+
+    def get(self, url: str, **kwargs):
+        return RequestsPostman.normalize_response(super().get(url, **kwargs))
+
+    def post(self, url: str, **kwargs):
+        return RequestsPostman.normalize_response(super().post(url, **kwargs))
+
+    def pop_cookie(self, key: str):
+        super().pop_cookie(key)
+        return self.session.cookies.pop(key, None)
+
+    def set_cookie(self, key: str, value):
+        super().set_cookie(key, value)
+        self.session.cookies.set(key, value)
 
     def before_request(self, kwargs: dict) -> dict:
         kwargs = super().before_request(kwargs)
@@ -541,6 +574,17 @@ class CurlCffiSessionPostman(SessionPostman):
     def create_session(self, kwargs: dict):
         from curl_cffi import requests
         return requests.Session(**kwargs)
+
+    def pop_cookie(self, key: str):
+        super().pop_cookie(key)
+        val = self.session.cookies.get(key, None)
+        if val is not None:
+            self.session.cookies.delete(key)
+        return val
+
+    def set_cookie(self, key: str, value):
+        super().set_cookie(key, value)
+        self.session.cookies.set(key, value)
 
 
 class Postmans:

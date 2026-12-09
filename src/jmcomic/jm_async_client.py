@@ -199,6 +199,26 @@ class AbstractAsyncJmClient(AsyncJmcomicClient):
             return
         self.meta_data[key] = value
 
+    def pop_cookie(self, key: str):
+        cookies = self.meta_data.get('cookies')
+        val = cookies.pop(key, None) if isinstance(cookies, dict) else None
+        if self._session is not None:
+            sess_val = self._session.cookies.get(key, None)
+            if sess_val is not None:
+                self._session.cookies.delete(key)
+                if val is None:
+                    val = sess_val
+        return val
+
+    def set_cookie(self, key: str, value):
+        cookies = self.meta_data.get('cookies')
+        if not isinstance(cookies, dict):
+            cookies = {}
+            self.meta_data['cookies'] = cookies
+        cookies[key] = value
+        if self._session is not None:
+            self._session.cookies.set(key, value)
+
     async def _ensure_session(self):
         """懒加载 AsyncSession，确保在 event loop 中初始化"""
         if self._session is not None:
@@ -546,27 +566,34 @@ class AsyncJmHtmlClient(AbstractAsyncJmClient):
         return JmPageTool.parse_html_to_category_page(response.text, page)
 
     async def login(self, username, password, id_remember='on', login_remember='on'):
-        response = await self.post(
-            '/login',
-            data={
-                'username': username,
-                'password': password,
-                'id_remember': id_remember,
-                'login_remember': login_remember,
-                'submit_login': '',
-            },
-            allow_redirects=False,
-        )
-        if response.status_code != 200:
-            JmHtmlClient.raise_request_error(response, f'登录失败，状态码为{response.status_code}')
-        result = response.json()
-        if result.get('status') != 1:
-            errors = result.get('errors') or [result.get('msg', '登录失败')]
-            JmHtmlClient.raise_request_error(response, f'登录失败：{errors[0]}')
+        # 登录前暂清旧 AVS，避免服务端复用过期 session 而不下发新 AVS；登录失败时恢复旧值
+        old_avs = self.pop_cookie('AVS')
+        try:
+            response = await self.post(
+                '/login',
+                data={
+                    'username': username,
+                    'password': password,
+                    'id_remember': id_remember,
+                    'login_remember': login_remember,
+                    'submit_login': '',
+                },
+                allow_redirects=False,
+            )
+            if response.status_code != 200:
+                JmHtmlClient.raise_request_error(response, f'登录失败，状态码为{response.status_code}')
+            result = response.json()
+            if result.get('status') != 1:
+                errors = result.get('errors') or [result.get('msg', '登录失败')]
+                JmHtmlClient.raise_request_error(response, f'登录失败：{errors[0]}')
+        except BaseException:
+            if old_avs is not None:
+                self.set_cookie('AVS', old_avs)
+            raise
 
-        original_cookies = self.get_meta_data('cookies') or {}
         new_cookies = dict(response.cookies)
-        if 'AVS' in original_cookies and 'AVS' not in new_cookies:
+        if 'AVS' not in new_cookies and old_avs is not None:
+            self.set_cookie('AVS', old_avs)
             return response
         if new_cookies:
             self['cookies'] = new_cookies
@@ -1012,11 +1039,19 @@ class AsyncJmApiClient(AbstractAsyncJmClient):
 
     async def login(self, username: str, password: str) -> JmApiResp:
         """使用账户密码执行系统登录"""
-        resp = await self.req_api('/login', False, data={
-            'username': username,
-            'password': password,
-        })
-        res_data = resp.res_data
+        # 登录前暂清旧 AVS，避免服务端原样回吐过期 session 导致续登无效；登录失败时恢复旧值
+        old_avs = self.pop_cookie('AVS')
+        try:
+            resp = await self.req_api('/login', False, data={
+                'username': username,
+                'password': password,
+            })
+            res_data = resp.res_data
+        except BaseException:
+            if old_avs is not None:
+                self.set_cookie('AVS', old_avs)
+            raise
+
         cookies = dict(resp.resp.cookies)
         cookies.update({'AVS': res_data['s']})
         self['cookies'] = cookies

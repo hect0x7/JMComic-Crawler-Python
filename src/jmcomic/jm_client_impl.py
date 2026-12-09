@@ -477,23 +477,30 @@ class JmHtmlClient(AbstractJmClient):
             'submit_login': '',
         }
 
-        resp = self.post('/login',
-                         data=data,
-                         allow_redirects=False,
-                         )
+        # 登录前暂清旧 AVS，避免服务端复用过期 session 而不下发新 AVS；登录失败时恢复旧值
+        old_avs = self.postman.pop_cookie('AVS')
+        try:
+            resp = self.post('/login',
+                             data=data,
+                             allow_redirects=False,
+                             )
 
-        if resp.status_code != 200:
-            self.raise_request_error(resp, f'登录失败，状态码为{resp.status_code}')
+            if resp.status_code != 200:
+                self.raise_request_error(resp, f'登录失败，状态码为{resp.status_code}')
 
-        res = resp.json()
-        if res.get('status') != 1:
-            errors = res.get('errors') or [res.get('msg', '登录失败')]
-            self.raise_request_error(resp, f'登录失败：{errors[0]}')
+            res = resp.json()
+            if res.get('status') != 1:
+                errors = res.get('errors') or [res.get('msg', '登录失败')]
+                self.raise_request_error(resp, f'登录失败：{errors[0]}')
+        except BaseException:
+            if old_avs is not None:
+                self.postman.set_cookie('AVS', old_avs)
+            raise
 
-        orig_cookies = self.get_meta_data('cookies') or {}
         new_cookies = dict(resp.cookies)
-        # 重复登录下存在bug，AVS会丢失
-        if 'AVS' in orig_cookies and 'AVS' not in new_cookies:
+        # 兜底：若服务端未返回新 AVS 且此前存在旧 AVS，则保留旧 AVS 避免丢失
+        if 'AVS' not in new_cookies and old_avs is not None:
+            self.postman.set_cookie('AVS', old_avs)
             return resp
 
         self['cookies'] = new_cookies
@@ -749,15 +756,14 @@ class JmHtmlClient(AbstractJmClient):
         if req_path == '/login':
             return
 
-        if getattr(resp, 'status_code', None) == 401:
+        if resp.status_code == 401:
             ExceptionTool.raises_resp(
                 f'未登录或登录状态已失效，HTTP状态码为401，URL=[{resp.url}]',
                 resp,
                 AuthExpiredException,
             )
 
-        redirect_count = getattr(resp, 'redirect_count', 0)
-        if isinstance(redirect_count, int) and not isinstance(redirect_count, bool) and redirect_count > 0:
+        if resp.redirect_count != 0:
             resp_url: str = str(resp.url)
             resp_path = urlsplit(resp_url).path.rstrip('/')
             if resp_path == '/login':
@@ -774,15 +780,14 @@ class JmHtmlClient(AbstractJmClient):
         - HTTP 401
         - 被重定向到 /login
         """
-        if getattr(resp, 'status_code', None) == 401:
+        if resp.status_code == 401:
             ExceptionTool.raises_resp(
                 f'未登录或登录状态已失效，AJAX接口返回HTTP 401，URL=[{resp.url}]',
                 resp,
                 AuthExpiredException,
             )
 
-        redirect_count = getattr(resp, 'redirect_count', 0)
-        if isinstance(redirect_count, int) and not isinstance(redirect_count, bool) and redirect_count > 0:
+        if resp.redirect_count != 0:
             resp_url: str = str(resp.url)
             resp_path = urlsplit(resp_url).path.rstrip('/')
             if resp_path == '/login':
@@ -1108,12 +1113,19 @@ class JmApiClient(AbstractJmClient):
         }
 
         """
-        resp = self.req_api('/login', False, data={
-            'username': username,
-            'password': password,
-        })
+        # 登录前暂清旧 AVS，避免服务端原样回吐过期 session 导致续登无效；登录失败时恢复旧值
+        old_avs = self.postman.pop_cookie('AVS')
+        try:
+            resp = self.req_api('/login', False, data={
+                'username': username,
+                'password': password,
+            })
+            res_data = resp.res_data
+        except BaseException:
+            if old_avs is not None:
+                self.postman.set_cookie('AVS', old_avs)
+            raise
 
-        res_data = resp.res_data
         cookies = dict(resp.resp.cookies)
         cookies.update({'AVS': res_data['s']})
         self['cookies'] = cookies
@@ -1416,7 +1428,7 @@ class JmApiClient(AbstractJmClient):
         if code == 401:
             return resp
 
-        url = str(getattr(resp, 'url', None) or getattr(getattr(resp, 'request', None), 'url', ''))
+        url = str(resp.url)
         if cls.API_SCRAMBLE in url:
             # /chapter_view_template 这个接口不是返回json数据，不做检查
             return resp

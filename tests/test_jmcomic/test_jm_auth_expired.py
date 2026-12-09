@@ -20,6 +20,8 @@ from jmcomic import (
     MissingAlbumPhotoException,
     ResponseUnexpectedException,
 )
+from curl_cffi import requests as cffi_requests
+from jmcomic.common import Postman
 from jmcomic.jm_async_client import AsyncJmApiClient, AsyncJmHtmlClient
 
 
@@ -31,27 +33,23 @@ def _encrypt_api_data(payload: dict, ts: int) -> str:
     return base64.b64encode(AES.new(key, AES.MODE_ECB).encrypt(raw)).decode('ascii')
 
 
-def _make_raw_json_resp(url: str, body_dict: dict, status_code: int = 200):
+def _make_raw_json_resp(url: str, body_dict: dict, status_code: int = 200, redirect_count: int = 0):
     text = json.dumps(body_dict, ensure_ascii=False)
     return SimpleNamespace(
         url=url,
         status_code=status_code,
+        redirect_count=redirect_count,
         text=text,
         content=text.encode('utf-8'),
-        request=SimpleNamespace(url=url),
+        cookies={},
         json=lambda: json.loads(text),
     )
 
 
-class _DummyPostman:
+class _DummyPostman(Postman):
     def __init__(self, handler):
+        super().__init__({'cookies': {'AVS': 'dummy'}})
         self._handler = handler
-        self.meta_data = {'cookies': {'AVS': 'dummy'}}
-
-    def get_meta_data(self, key=None, dv=None):
-        if key is None:
-            return self.meta_data
-        return self.meta_data.get(key, dv)
 
     def get(self, url, **kwargs):
         return self._handler('GET', url, **kwargs)
@@ -80,8 +78,9 @@ def _make_offline_api_client(handler, domains, retry_times=3):
 
 
 class _DummyAsyncSession:
-    def __init__(self, handler):
+    def __init__(self, handler, cookies=None):
         self._handler = handler
+        self.cookies = cffi_requests.Cookies(cookies or {})
 
     async def get(self, url, **kwargs):
         return self._handler('GET', url, **kwargs)
@@ -214,12 +213,18 @@ class TestAuthExpiredAndEmptyData(unittest.TestCase):
         with self.assertRaises(AuthExpiredException):
             JmHtmlClient.require_resp_success_else_raise(redirect_resp, '/user/tester/favorite/albums')
 
-        # 2. 本身请求 /login 发生重定向不误报；Mock/None redirect_count 不抛 TypeError
+        # 2. 本身请求 /login 发生重定向不误报；正常未重定向 200 响应通过校验
         JmHtmlClient.require_resp_success_else_raise(redirect_resp, '/login')
-        from unittest.mock import Mock
-        JmHtmlClient.check_html_auth_expired(Mock(status_code=200), '/album/123')
-        JmHtmlClient.check_ajax_auth_expired(Mock(status_code=200), '/ajax/user_daily_sign')
-        JmHtmlClient.check_ajax_auth_expired(SimpleNamespace(status_code=200, redirect_count=None, url='https://h1.example.com/ajax'), '/ajax/user_daily_sign')
+        ok_resp = SimpleNamespace(
+            status_code=200,
+            redirect_count=0,
+            url='https://html.example.com/album/123',
+            text='<html>ok</html>',
+            content=b'<html>ok</html>',
+            cookies={},
+        )
+        JmHtmlClient.check_html_auth_expired(ok_resp, '/album/123')
+        JmHtmlClient.check_ajax_auth_expired(ok_resp, '/ajax/user_daily_sign')
 
         # 3. 同步 HTML HTTP 401 -> AuthExpiredException 且不重试
         sync_calls = []
@@ -379,6 +384,43 @@ class TestAuthExpiredAndEmptyData(unittest.TestCase):
 
         asyncio.run(_run_ajax())
 
+    def test_requests_postman_normalizes_redirect_count_for_html_and_ajax(self):
+        from unittest.mock import patch
+        import requests
+        from jmcomic.common import RequestsPostman, RequestsSessionPostman
+
+        def _make_requests_resp(final_url: str, history_count: int):
+            r = requests.Response()
+            r.status_code = 200
+            r.url = final_url
+            r._content = b'<html>login</html>'
+            r.history = [requests.Response() for _ in range(history_count)]
+            return r
+
+        # 1. RequestsPostman.get / post 自动补齐 redirect_count = len(history)
+        postman = RequestsPostman({})
+        with patch('requests.get', return_value=_make_requests_resp('https://h1.example.com/login', 1)), \
+                patch('requests.post', return_value=_make_requests_resp('https://h1.example.com/login', 2)):
+            r_get = postman.get('https://h1.example.com/user/tester/favorite/albums')
+            self.assertEqual(r_get.redirect_count, 1)
+            r_post = postman.post('https://h1.example.com/ajax/user_daily_sign')
+            self.assertEqual(r_post.redirect_count, 2)
+
+            hcli = JmHtmlClient(postman=postman, domain_list=['h1.example.com'], retry_times=1)
+            with self.assertRaises(AuthExpiredException):
+                hcli.get_jm_html('/user/tester/favorite/albums')
+            with self.assertRaises(AuthExpiredException):
+                hcli.daily_checkin(daily_id='1')
+
+        # 2. RequestsSessionPostman.get / post 同样补齐 redirect_count
+        session_postman = RequestsSessionPostman({})
+        with patch.object(session_postman.session, 'get', return_value=_make_requests_resp('https://h1.example.com/login', 1)), \
+                patch.object(session_postman.session, 'post', return_value=_make_requests_resp('https://h1.example.com/ok', 0)):
+            sr_get = session_postman.get('https://h1.example.com/user/tester/favorite/albums')
+            self.assertEqual(sr_get.redirect_count, 1)
+            sr_post = session_postman.post('https://h1.example.com/ajax/user_daily_sign')
+            self.assertEqual(sr_post.redirect_count, 0)
+
     def test_sync_client_auth_and_login_with_option_auth_refresh_existing_clients(self):
         from unittest.mock import patch
 
@@ -435,7 +477,7 @@ class TestAuthExpiredAndEmptyData(unittest.TestCase):
 
         class _FakeCookieSession:
             def __init__(self):
-                self.cookies = {'AVS': 'old_async_avs'}
+                self.cookies = cffi_requests.Cookies({'AVS': 'old_async_avs'})
                 self.closed = False
 
             async def close(self):
@@ -456,6 +498,82 @@ class TestAuthExpiredAndEmptyData(unittest.TestCase):
             self.assertEqual(long_lived['cookies']['AVS'], 'fresh_async_avs')
             self.assertEqual(long_lived._session.cookies['AVS'], 'fresh_async_avs')
             self.assertEqual(long_lived._user_id, '9002')
+
+    def test_login_clears_stale_avs_and_restores_on_failure_sync_and_async(self):
+        # 1. 同步 API：发 /login 时旧 AVS 已清除；成功后写入新 AVS；失败时恢复旧 AVS
+        seen_cookies_in_login = []
+
+        def sync_api_handler(_m, url, **kwargs):
+            seen_cookies_in_login.append(dict(api_cli.get_meta_data('cookies') or {}))
+            ts = int(kwargs['headers']['tokenparam'].split(',')[0])
+            if kwargs['data']['password'] == 'bad':
+                return _make_raw_json_resp(
+                    url,
+                    {'code': 401, 'data': [], 'errorMsg': '无效的用户名和/或密码!'},
+                    status_code=401,
+                )
+            return _make_raw_json_resp(
+                url,
+                {'code': 200, 'data': _encrypt_api_data({'uid': 77, 's': 'brand_new_avs'}, ts)},
+                status_code=200,
+            )
+
+        api_cli = _make_offline_api_client(sync_api_handler, domains=['api.example.com'], retry_times=0)
+        api_cli['cookies'] = {'AVS': 'stale_avs', 'keep': '1'}
+
+        # 密码错误：发 /login 时不含 AVS，失败后恢复 stale_avs
+        with self.assertRaises(ResponseUnexpectedException):
+            api_cli.login('u', 'bad')
+        self.assertNotIn('AVS', seen_cookies_in_login[0])
+        self.assertEqual(api_cli['cookies']['AVS'], 'stale_avs')
+
+        # 正确密码：发 /login 时不含 AVS，成功后替换为 brand_new_avs
+        api_cli.login('u', 'good')
+        self.assertNotIn('AVS', seen_cookies_in_login[1])
+        self.assertEqual(api_cli['cookies']['AVS'], 'brand_new_avs')
+        self.assertEqual(api_cli._user_id, '77')
+
+        # 2. 异步 API：发 /login 时同时清掉 meta_data 与 _session.cookies 里的旧 AVS，失败时恢复
+        async_seen = []
+
+        def async_api_handler(_m, url, **kwargs):
+            async_seen.append((
+                dict(acli.get_meta_data('cookies') or {}),
+                dict(acli._session.cookies),
+            ))
+            ts = int(kwargs['headers']['tokenparam'].split(',')[0])
+            if kwargs['data']['password'] == 'bad':
+                return _make_raw_json_resp(
+                    url,
+                    {'code': 401, 'data': [], 'errorMsg': '无效的用户名和/或密码!'},
+                    status_code=401,
+                )
+            return _make_raw_json_resp(
+                url,
+                {'code': 200, 'data': _encrypt_api_data({'uid': 88, 's': 'async_new_avs'}, ts)},
+                status_code=200,
+            )
+
+        acli = AsyncJmApiClient(option=JmOption.default(), domain_list=['api.example.com'], retry_times=0)
+        acli._session = _DummyAsyncSession(async_api_handler, cookies={'AVS': 'stale_async_avs', 'keep': '1'})
+        acli.meta_data['cookies'] = {'AVS': 'stale_async_avs', 'keep': '1'}
+        acli._has_setup = True
+
+        async def _run():
+            with self.assertRaises(ResponseUnexpectedException):
+                await acli.login('u', 'bad')
+            self.assertNotIn('AVS', async_seen[0][0])
+            self.assertNotIn('AVS', async_seen[0][1])
+            self.assertEqual(acli['cookies']['AVS'], 'stale_async_avs')
+            self.assertEqual(acli._session.cookies.get('AVS'), 'stale_async_avs')
+
+            await acli.login('u', 'good')
+            self.assertNotIn('AVS', async_seen[1][0])
+            self.assertNotIn('AVS', async_seen[1][1])
+            self.assertEqual(acli['cookies']['AVS'], 'async_new_avs')
+            self.assertEqual(acli._session.cookies.get('AVS'), 'async_new_avs')
+
+        asyncio.run(_run())
 
 
 if __name__ == '__main__':

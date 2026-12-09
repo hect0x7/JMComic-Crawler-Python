@@ -6,6 +6,7 @@ import unittest
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, patch
 
+from curl_cffi import requests as cffi_requests
 from jmcomic import (
     AsyncJmHtmlClient,
     JmAlbumComment,
@@ -35,7 +36,7 @@ class _FakeSession:
     def __init__(self):
         self.calls = []
         self.responses = []
-        self.cookies = {}
+        self.cookies = cffi_requests.Cookies()
 
     async def get(self, url, **kwargs):
         self.calls.append(('get', url, kwargs))
