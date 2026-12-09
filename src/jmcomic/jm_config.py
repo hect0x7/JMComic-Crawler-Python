@@ -144,7 +144,7 @@ class JmMagicConstants:
     APP_TOKEN_SECRET_2 = '18comicAPPContent'
     APP_DATA_SECRET = '185Hcomic3PAPP7R'
     API_DOMAIN_SERVER_SECRET = 'diosfjckwpqpdfjkvnqQjsik'
-    APP_VERSION = '2.1.14'
+    APP_VERSION = '2.1.15'
 
 
 # 模块级别共用配置
@@ -185,6 +185,7 @@ class JmModuleConfig:
 
     # 移动端图片域名
     DOMAIN_IMAGE_LIST = shuffled('''
+    tencent.jmdanjonproxy.xyz
     cdn-msp.jmdanjonproxy.vip
     cdn-msp2.jmdanjonproxy.vip
     cdn-msp.jmdanjonproxy.xyz
@@ -201,6 +202,7 @@ class JmModuleConfig:
     www.cdnutc.cc
     www.cdngwc.net
     www.cdngwc.club
+    www.cdnutc.me
     ''')
 
     DOMAIN_API_UPDATED_LIST = None

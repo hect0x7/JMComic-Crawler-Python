@@ -511,7 +511,7 @@ class CurlCffiSessionPostman(SessionPostman):
     _session_init_only_keys = (
         'thread', 'use_thread_local_curl', 'base_url', 'trust_env', 'retry',
         'curl_options', 'curl_infos', 'debug', 'response_class',
-        'raise_for_status', 'cache', 'discard_cookies',
+        'raise_for_status', 'cache', 'discard_cookies', 'curl',
     )
 
     def create_session(self, kwargs: dict):
