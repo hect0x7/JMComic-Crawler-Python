@@ -201,6 +201,74 @@ class TestAuthExpiredAndEmptyData(unittest.TestCase):
         self.assertEqual(len(calls), 1)
         self.assertEqual(client._domain_fail_count, {})
 
+    def test_non_json_api_401_fails_over_to_next_domain_sync_and_async(self):
+        def _make_plain_401(url: str):
+            text = '<html>401 Unauthorized</html>'
+            return SimpleNamespace(
+                url=url,
+                status_code=401,
+                redirect_count=0,
+                text=text,
+                content=text.encode('utf-8'),
+                cookies={},
+                headers={},
+                json=lambda: (_ for _ in ()).throw(ValueError('not json')),
+            )
+
+        sync_calls = []
+
+        def sync_handler(_method, url, **kwargs):
+            sync_calls.append(url)
+            if 'api1.example.com' in url:
+                return _make_plain_401(url)
+            ts = int(kwargs['headers']['tokenparam'].split(',')[0])
+            return _make_raw_json_resp(
+                url,
+                {'code': 200, 'data': _encrypt_api_data({'list': [], 'folder_list': [], 'total': 0}, ts)},
+                status_code=200,
+            )
+
+        sync_client = _make_offline_api_client(
+            sync_handler,
+            domains=['api1.example.com', 'api2.example.com'],
+            retry_times=2,
+        )
+        page = sync_client.favorite_folder()
+        self.assertEqual(len(page), 0)
+        self.assertEqual(len(sync_calls), 2)
+        self.assertIn('api1.example.com', sync_calls[0])
+        self.assertIn('api2.example.com', sync_calls[1])
+
+        async_calls = []
+
+        def async_handler(_method, url, **kwargs):
+            async_calls.append(url)
+            if 'api1.example.com' in url:
+                return _make_plain_401(url)
+            ts = int(kwargs['headers']['tokenparam'].split(',')[0])
+            return _make_raw_json_resp(
+                url,
+                {'code': 200, 'data': _encrypt_api_data({'list': [], 'folder_list': [], 'total': 0}, ts)},
+                status_code=200,
+            )
+
+        async_client = AsyncJmApiClient(
+            option=JmOption.default(),
+            domain_list=['api1.example.com', 'api2.example.com'],
+            retry_times=2,
+        )
+        async_client._session = _DummyAsyncSession(async_handler)
+        async_client._has_setup = True
+
+        async def _run():
+            return await async_client.favorite_folder()
+
+        async_page = asyncio.run(_run())
+        self.assertEqual(len(async_page), 0)
+        self.assertEqual(len(async_calls), 2)
+        self.assertIn('api1.example.com', async_calls[0])
+        self.assertIn('api2.example.com', async_calls[1])
+
     def test_html_redirect_to_login_and_401_raise_auth_expired_sync_and_async(self):
         # 1. 最终落点为 /login -> AuthExpiredException（不依赖 redirect_count）
         redirect_resp = SimpleNamespace(

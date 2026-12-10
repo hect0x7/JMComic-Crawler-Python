@@ -1615,8 +1615,6 @@ class JmApiClient(AbstractJmClient):
         if code >= 500:
             msg = JmModuleConfig.JM_ERROR_STATUS_CODE.get(code, f'HTTP状态码: {code}')
             ExceptionTool.raises_resp(f"禁漫API异常响应, {msg}", resp)
-        if code == 401:
-            return resp
 
         url_path = urlsplit(str(resp.url)).path.rstrip('/')
         if url_path == cls.API_SCRAMBLE:
