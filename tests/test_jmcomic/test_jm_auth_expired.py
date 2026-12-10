@@ -396,12 +396,21 @@ class TestAuthExpiredAndEmptyData(unittest.TestCase):
 
         asyncio.run(_run_ajax())
 
-    def test_requests_postman_removed_and_default_is_curl_cffi(self):
-        for removed_key in ('requests', 'requests-session'):
-            with self.assertRaises(AssertionError) as ctx:
-                Postmans.get_impl_clazz(removed_key)
-            self.assertIn('2.7.15', str(ctx.exception))
-            self.assertIn('curl_cffi', str(ctx.exception))
+    def test_requests_postman_fallback_to_curl_cffi_with_warning(self):
+        for legacy_key, expected_cls, expected_target in (
+            ('requests', CurlCffiPostman, 'curl_cffi'),
+            ('requests-session', CurlCffiSessionPostman, 'curl_cffi_session'),
+        ):
+            with self.assertWarns(UserWarning) as warn_ctx:
+                resolved = Postmans.get_impl_clazz(legacy_key)
+            self.assertIs(resolved, expected_cls)
+            self.assertIn(expected_target, str(warn_ctx.warning))
+            with self.assertWarns(UserWarning):
+                created = Postmans.create(data={'type': legacy_key})
+            self.assertIsInstance(created, expected_cls)
+
+        with self.assertRaises(AssertionError):
+            Postmans.get_impl_clazz('unknown_postman_type')
 
         default_postman = Postmans.create(data={})
         self.assertIsInstance(default_postman, CurlCffiPostman)
@@ -420,8 +429,13 @@ class TestAuthExpiredAndEmptyData(unittest.TestCase):
             custom = Postmans.create(data={'type': 'test_custom_postman', 'meta_data': {'cookies': {'k': 'v'}}})
             self.assertIsInstance(custom, _CustomPostman)
             self.assertEqual(custom.get('https://example.com')['cookies'], {'k': 'v'})
+
+            # 显式注册覆盖 legacy key 时优先走自定义实现，不再触发回退警告
+            Postmans.register(_CustomPostman, 'requests')
+            self.assertIs(Postmans.get_impl_clazz('requests'), _CustomPostman)
         finally:
             Postmans.impl_clazz_dict.pop('test_custom_postman', None)
+            Postmans.impl_clazz_dict.pop('requests', None)
 
     def test_sync_client_auth_and_login_with_option_auth_refresh_existing_clients(self):
         from unittest.mock import patch
@@ -500,6 +514,10 @@ class TestAuthExpiredAndEmptyData(unittest.TestCase):
             self.assertEqual(long_lived['cookies']['AVS'], 'fresh_async_avs')
             self.assertEqual(len(long_lived._session.cookies.jar), 0)
             self.assertEqual(long_lived._user_id, '9002')
+
+            # 3. 异步幂等跳过（force=False 且已登录）：不再提前构造临时客户端
+            with patch.object(async_opt, 'new_jm_async_client', side_effect=AssertionError('should not create temp client')):
+                self.assertIsNone(asyncio.run(async_opt.login_with_option_auth_async(impl='api', force=False)))
 
     def test_session_postman_and_async_session_discard_cookies_loopback(self):
         import threading

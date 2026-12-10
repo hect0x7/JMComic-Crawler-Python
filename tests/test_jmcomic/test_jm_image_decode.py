@@ -339,25 +339,25 @@ class TestMemoryImageDecode(unittest.TestCase):
         self.assertTrue(detail.is_gif)
 
     def test_path_tools_handle_url_query_fragment_and_local_hash_paths(self):
-        from jmcomic.common import of_file_name, of_file_suffix, suffix_not_equal
+        from jmcomic.common import get_file_name, get_file_suffix, suffix_not_equal
 
         # URL with query & fragment
-        self.assertEqual(of_file_name('https://x/1.gif?v=1.2#a'), '1.gif')
-        self.assertEqual(of_file_name('https://x/1.gif?v=1.2#a', trim_suffix=True), '1')
-        self.assertEqual(of_file_suffix('https://x/1.gif?v=1.2#a'), '.gif')
-        self.assertEqual(of_file_suffix('https://x/1.gif?v=1.2#a', trim_comma=True), 'gif')
+        self.assertEqual(get_file_name('https://x/1.gif?v=1.2#a'), '1.gif')
+        self.assertEqual(get_file_name('https://x/1.gif?v=1.2#a', trim_suffix=True), '1')
+        self.assertEqual(get_file_suffix('https://x/1.gif?v=1.2#a'), '.gif')
+        self.assertEqual(get_file_suffix('https://x/1.gif?v=1.2#a', trim_dot=True), 'gif')
         self.assertFalse(suffix_not_equal('https://x/1.gif?v=1.2#a', '/d/a #3/1.gif'))
         self.assertFalse(suffix_not_equal('https://x/00001.JPG?v=9#top', 'D:/comics/番外 #3/00001.jpg'))
         self.assertTrue(suffix_not_equal('https://x/00001.webp?v=9#top', 'D:/comics/番外 #3/00001.png'))
 
         # Local path containing '#' is NOT truncated, and pathlib.Path is supported
         from pathlib import Path
-        self.assertEqual(of_file_name('D:/comics/番外 #3/00001.jpg'), '00001.jpg')
-        self.assertEqual(of_file_suffix('D:/comics/番外 #3/00001.jpg'), '.jpg')
-        self.assertEqual(of_file_suffix('/d/a #3/noext'), '')
+        self.assertEqual(get_file_name('D:/comics/番外 #3/00001.jpg'), '00001.jpg')
+        self.assertEqual(get_file_suffix('D:/comics/番外 #3/00001.jpg'), '.jpg')
+        self.assertEqual(get_file_suffix('/d/a #3/noext'), '')
         p_obj = Path('path#regression') / 'sub' / 'cover.jpg'
-        self.assertEqual(of_file_name(p_obj), 'cover.jpg')
-        self.assertEqual(of_file_suffix(p_obj), '.jpg')
+        self.assertEqual(get_file_name(p_obj), 'cover.jpg')
+        self.assertEqual(get_file_suffix(p_obj), '.jpg')
         self.assertFalse(suffix_not_equal('https://cdn.example.com/cover.jpg?v=1', p_obj))
         self.assertTrue(JmImageClient.img_is_not_need_to_decode('https://cdn.example.com/1.GIF?v=1#frag', None))
         self.assertFalse(JmImageClient.img_is_not_need_to_decode('https://cdn.example.com/1.webp?v=1.gif', None))
@@ -382,6 +382,18 @@ class TestMemoryImageDecode(unittest.TestCase):
             JmImageTool.save_directly(resp, p3)
             with open(p3, 'rb') as f:
                 self.assertEqual(f.read(), png_bytes)
+
+            from pathlib import Path
+            p4 = Path(tmp) / 'nested4' / 'sub' / 'saved.png'
+            JmImageTool.save_image(src, p4)
+            with Image.open(p4) as img:
+                self.assertEqual(img.size, src.size)
+
+            p5 = Path(tmp) / 'nested5' / 'sub' / 'decoded.jpg'
+            JmImageTool.decode_and_save(4, src, p5)
+            with Image.open(p5) as img:
+                self.assertEqual(img.format, 'JPEG')
+                self.assertEqual(img.size, src.size)
 
     def test_async_download_album_cover_uses_decode_executor(self):
         from pathlib import Path

@@ -1,3 +1,5 @@
+from contextlib import AsyncExitStack
+
 from .jm_client_impl import *
 
 
@@ -692,10 +694,10 @@ class JmOption:
 
         if client is not None:
             is_api = client.is_api()
-            temp_client = None
         else:
-            temp_client = self.new_jm_async_client(impl=impl)
-            is_api = temp_client.is_api()
+            from .jm_async_client import AsyncJmApiClient
+            clazz = self._resolve_async_client_clazz(impl)
+            is_api = issubclass(clazz, AsyncJmApiClient) or clazz.client_key == AsyncJmApiClient.client_key
 
         if not force and self._is_auth_logged_in(is_api):
             self.sync_client_auth(client)
@@ -705,21 +707,17 @@ class JmOption:
             if not force and self._is_auth_logged_in(is_api):
                 self.sync_client_auth(client)
                 return None
-
-            async def _do_login(target_client):
-                r = await target_client.login(u, p)
+            async with AsyncExitStack() as stack:
+                login_client = (
+                    client if client is not None
+                    else await stack.enter_async_context(self.new_jm_async_client(impl=impl))
+                )
+                resp = await login_client.login(u, p)
                 # noinspection unresolved-references
                 self.update_auth(
-                    cookies=dict(target_client['cookies']),
-                    user_id=target_client._user_id,
+                    cookies=dict(login_client['cookies']),
+                    user_id=login_client._user_id,
                 )
-                return r
-
-            if client is not None:
-                resp = await _do_login(client)
-            else:
-                async with temp_client:
-                    resp = await _do_login(temp_client)
             self.sync_client_auth(client)
             return resp
 
@@ -820,23 +818,7 @@ class JmOption:
         from .api import download_photo
         return download_photo(photo_id, self, *args, **kwargs)
 
-    def new_jm_async_client(self,
-                            cache=None,
-                            domain_list: Optional[Union[str, Sequence[str]]] = None,
-                            impl=None,
-                            **kwargs,
-                            ) -> AsyncJmcomicClient:
-        """
-        通过 Option 配置创建异步客户端。
-        从 REGISTRY_ASYNC_CLIENT 注册表查找实现类（配置项: client.async_impl），
-        其内部实现逻辑与同步版本的 new_jm_client 保持一致。
-
-        缓存：与同步版本 new_jm_client 相同，依据 client.cache 配置决定是否启用缓存
-        （默认 None 即为不缓存），并通过 CacheRegistry.enable_client_cache_on_condition 下发配置。
-        """
-        if 'domain_retry_strategy' in kwargs:
-            raise TypeError('Async client does not support domain_retry_strategy')
-
+    def _resolve_async_client_clazz(self, impl=None):
         if impl is not None:
             async_impl = impl.client_key if isinstance(impl, type) else impl
             if async_impl in ('html', 'api'):
@@ -857,6 +839,26 @@ class JmOption:
         from .jm_async_client import AbstractAsyncJmClient
         if clazz == AbstractAsyncJmClient or not issubclass(clazz, AsyncJmcomicClient):
             raise NotImplementedError(clazz)
+        return clazz
+
+    def new_jm_async_client(self,
+                            cache=None,
+                            domain_list: Optional[Union[str, Sequence[str]]] = None,
+                            impl=None,
+                            **kwargs,
+                            ) -> AsyncJmcomicClient:
+        """
+        通过 Option 配置创建异步客户端。
+        从 REGISTRY_ASYNC_CLIENT 注册表查找实现类（配置项: client.async_impl），
+        其内部实现逻辑与同步版本的 new_jm_client 保持一致。
+
+        缓存：与同步版本 new_jm_client 相同，依据 client.cache 配置决定是否启用缓存
+        （默认 None 即为不缓存），并通过 CacheRegistry.enable_client_cache_on_condition 下发配置。
+        """
+        if 'domain_retry_strategy' in kwargs:
+            raise TypeError('Async client does not support domain_retry_strategy')
+
+        clazz = self._resolve_async_client_clazz(impl)
         if domain_list is None:
             client = clazz(self, **kwargs)
         else:

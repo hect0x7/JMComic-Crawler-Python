@@ -5,37 +5,28 @@
 条目分类参考 [Keep a Changelog](https://keepachangelog.com/zh-CN/1.0.0/)，
 版本号遵循 [语义化版本](https://semver.org/lang/zh-CN/)。
 
-## [2.7.15] - 2026-12-08
+## [2.7.15] - 2026-12-10
 
 ### Summary
 
-本次更新修复组合目录 DSL 在计算本子根目录时被跳过的问题，补充同步/异步纯内存图片解码接口，并引入结构化的登录失效异常 `AuthExpiredException` 与 401 短路保护，同时修复移动端接口返回空列表 `data: []` 时触发 `TypeError` 的边界问题。
+本次更新同步禁漫 APP `2.1.15` 版本号与内置 API 域名，修复自定义组合目录名导致打包与去重找不到本子目录的问题，新增同步/异步纯内存图片解码和登录失效异常，并提升多域名切换与长连接场景下的登录态稳定性。
 
 ### Added
 
-- 新增纯内存图片反混淆解码链路（不落盘，直接返回 `PIL.Image`）：
-  - 工具层：`JmImageTool.decode_image(num, img_src)`（`decode_and_save` 内部复用）；
-  - 响应层：`JmImageResp.to_decoded_image(scramble_id=None, decode_image=True, img_url=None)`（自动剥离 URL 查询参数，跳过 `.gif` 与免解密图片）；
-  - 客户端层：同步 `JmImageClient` 与异步 `AsyncJmcomicClient` 均新增 `get_decoded_image` 与 `get_decoded_image_by_detail`（异步版支持 `decode_executor` 并在解码线程池执行）。
-- 新增结构化登录失效异常 `AuthExpiredException`（继承自 `ResponseUnexpectedException`，从顶层 `jmcomic` 导出）：
-  - 移动端 API 返回 HTTP 401（或外层 `code == 401`）且加密 `data` 解密为 `{"type": "auth_fail"}` 时抛出（不误伤账号密码错误登录）；
-  - 网页端非 `/login` 请求返回 HTTP 401 或重定向至 `/login` 时抛出；
-  - 同步与异步请求重试循环遇到 `AuthExpiredException` 与移动端 HTTP 401 时直接短路，不再消耗域名重试次数。
-- `JmOption` 新增 `sync_client_auth(client)` 方法，且 `login_with_option_auth` / `login_with_option_auth_async` 新增可选参数 `client=None`，支持在不关闭重建连接池的情况下原地刷新通过 `new_jm_client` / `new_jm_async_client` 创建的长驻客户端登录态；同步在 `17_login.md` 中补充对应续登示例。
+- 新增纯内存图片解码能力（无需先落盘保存再读取，直接获取 `PIL.Image`）：同步和异步客户端均新增 `get_decoded_image` / `get_decoded_image_by_detail`，同时提供 `JmImageResp.to_decoded_image` 与 `JmImageTool.decode_image`。
+- 新增登录失效异常 `AuthExpiredException`：需要登录的接口在凭证过期时会明确抛出该异常，不再重复切换域名白白重试。
+- 支持对已创建的长驻客户端原地刷新登录态：新增 `option.sync_client_auth(client)`，且 `option.login_with_option_auth` / `login_with_option_auth_async` 新增 `client` 参数，续登后无需重建连接池。
 
 ### Changed
 
-- 将依赖 `curl_cffi` 最低版本统一要求为 `>=0.11.2`。
-- `CurlCffiSessionPostman` 与异步 `AsyncSession` 启用 `discard_cookies=True`，不再自动保存服务端下发的 Cookie，统一由客户端 `meta_data['cookies']` 单一来源按请求显式发送，避免多域名轮换时的 `CookieConflict` 与状态不同步；登录请求仅在单次请求中剥离旧 `AVS`，响应缺失有效 `AVS` 时直接抛出异常，不修改失败前的共享 Cookie。
-
-### Removed
-
-- 移除 `RequestsPostman`（`requests`）与 `RequestsSessionPostman`（`requests-session`）：`requests` 自 2.7.11 起已非库依赖，且与网页端响应契约不兼容；请改用 `curl_cffi` / `curl_cffi_session` 或继承 `Postman` 并通过 `Postmans.register(...)` 注册自定义实现。
+- 同步移动端 `APP_VERSION` 至 `2.1.15`，更新内置 API 域名列表（新增 `www.cdnutc.me`）。
+- 优化会话 Cookie 管理与续登行为，减少多域名切换和重新登录时的状态冲突；依赖 `curl_cffi` 最低版本调整为 `>=0.11.2`。
+- 移除内置的 `requests` / `requests-session` 请求后端（默认配置不受影响，可直接升级；旧配置若显式指定该项，将自动回退至 `curl_cffi` / `curl_cffi_session` 并给出提示）。
 
 ### Fixed
 
-- 修复 `DirRule.decide_album_root_dir()` 对含 `{}` 组合写法或固定前缀的本子目录段（如 `Bd/[JM{Aalbum_id}]{Atitle}/Ptitle`、`Bd/{Aid}-{Atitle}/Pindex`）被跳过并退回 `base_dir` 的问题，确保 `album.save_path`、`DownloadManifest`、`ZipPlugin.zip_album` 归档层级及 `DeleteDuplicatedFilesPlugin` 扫描根目录准确一致，且保持旧简写规则完全兼容。
-- 修复 `JmApiResp.require_have_data()` 在服务端返回 `{"code": 200, "data": []}` 且无 `errorMsg`（如移动端签到接口未登录或参数无效）时放行空列表导致 `base64` 解码抛出 `TypeError` 的问题，统一改为抛出 `ResponseUnexpectedException`。
+- 修复自定义本子目录名使用 `{}` 组合写法（如 `[JM{Aalbum_id}]{Atitle}`、`{Aid}-{Atitle}`）时，ZIP 打包、下载清单和去重插件无法正确识别本子根目录的问题。
+- 修复未登录调用签到等接口返回空数据时误报 `TypeError` 的问题，改为抛出明确的响应异常。
 
 ## [2.7.14] - 2026-12-05
 

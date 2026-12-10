@@ -703,8 +703,11 @@ class ZipPlugin(JmOptionPlugin):
         """
         压缩photo已下载的图片，使用 after_image 处理后的当前路径。
         """
-        for _, image in image_list:
+        for _, image in sorted(image_list, key=lambda item: item[1].index):
             path = image.save_path
+            if not os.path.exists(path):
+                self.log(f'压缩跳过不存在的文件: {path}')
+                continue
             f.write(path, os.path.basename(path))
             path_to_delete.append(self.unified_path(os.path.dirname(path)))
 
@@ -717,12 +720,15 @@ class ZipPlugin(JmOptionPlugin):
         压缩album已下载的图片，保留包内的章节目录层级。
         """
         album_dir = self.option.dir_rule.decide_album_root_dir(album)
-        for photo, image_list in photo_dict.items():
+        for photo, image_list in sorted(photo_dict.items(), key=lambda item: item[0].index):
             # 定位包内章节目录，不创建可能已被图片插件移走的原目录
             photo_dir = self.unified_path(self.option.decide_image_save_dir(photo, ensure_exists=False))
             relative_dir = os.path.relpath(photo_dir, album_dir)
-            for _, image in image_list:
+            for _, image in sorted(image_list, key=lambda item: item[1].index):
                 path = image.save_path
+                if not os.path.exists(path):
+                    self.log(f'压缩跳过不存在的文件: {path}')
+                    continue
                 relpath = os.path.join(relative_dir, os.path.basename(path))
                 f.write(path, relpath)
                 # 当前图片所在的目录标记为删除，仅清理空目录
@@ -1792,7 +1798,7 @@ class FavoriteFolderExportPlugin(JmOptionPlugin):
         with zipfile.ZipFile(zip_path, 'w', zipfile.ZIP_DEFLATED) as zipf:
             # 获取文件夹中的文件列表并将其添加到 ZIP 文件中
             for file in files:
-                zipf.write(file, arcname=of_file_name(file))
+                zipf.write(file, arcname=get_file_name(file))
 
     def zip_with_password(self, files, zip_path):
         """
@@ -1813,7 +1819,7 @@ class FavoriteFolderExportPlugin(JmOptionPlugin):
 
         # 在 save_dir 中逐个列举本次成功导出的文件。
         file_args = ' '.join(
-            shlex.quote(of_file_name(f)) for f in files
+            shlex.quote(get_file_name(f)) for f in files
         )
 
         cmd_list = f'''
@@ -2323,7 +2329,7 @@ class DeleteDuplicatedFilesPlugin(JmOptionPlugin):
                limit,
                album=None,
                downloader=None,
-               delete_original_file=True,
+               delete_original_file=False,
                **kwargs,
                ) -> None:
         if album is None:
@@ -2356,18 +2362,25 @@ class ReplacePathStringPlugin(JmOptionPlugin):
             return
 
         old_decide_dir = self.option.decide_image_save_dir
+        old_decide_album_root = self.option.dir_rule.decide_album_root_dir
+
+        def apply_replace(path: str) -> str:
+            for k, v in replace.items():
+                path = path.replace(k, v)
+            return path
 
         def new_decide_dir(photo, ensure_exists=True) -> str:
-            original_path: str = old_decide_dir(photo, False)
-            for k, v in replace.items():
-                original_path = original_path.replace(k, v)
-
+            original_path: str = apply_replace(old_decide_dir(photo, False))
             if ensure_exists:
                 JmcomicText.try_mkdir(original_path)
 
             return original_path
 
+        def new_decide_album_root(album) -> str:
+            return apply_replace(old_decide_album_root(album))
+
         self.option.decide_image_save_dir = new_decide_dir
+        self.option.dir_rule.decide_album_root_dir = new_decide_album_root
 
 
 class AdvancedRetryPlugin(JmOptionPlugin):

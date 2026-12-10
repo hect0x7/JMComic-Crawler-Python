@@ -100,6 +100,8 @@ async with option.new_jm_async_client() as client:
     ...
 ```
 
+> 注意：`option.auth` 全局登录只保存一套 cookies。若同一程序需要同时混用移动端（`api`）与网页端（`html`）客户端，请改用下方的「2.2 局部登录」分别调用 `client.login()`，或为两端各自创建独立的 `option`。
+
 ### 2.2 局部登录：只让一个 client 登录
 
 使用 `client.login()` 只影响这一个 client 的登录，不会修改 `option`：
@@ -121,7 +123,7 @@ client.login(option.auth.username, option.auth.password)
 
 ### 2.4 长驻服务遇到登录失效后强制续登
 
-在长期运行的服务（如 Bot、Web 后台）中，缓存的 cookies 可能会过期。移动端接口返回明确的会话失效响应（HTTP 401 且解密结果为 `auth_fail`），或网页端受保护页面重定向到 `/login` 时，会抛出 `AuthExpiredException`（`ResponseUnexpectedException` 的子类）。
+在长期运行的服务（如 Bot、Web 后台）中，缓存的 cookies 可能会过期。移动端接口返回明确的会话失效响应（HTTP 401 或响应 `code == 401`，且解密结果均为 `auth_fail`），或网页端受保护页面重定向到 `/login` 时，会抛出 `AuthExpiredException`（`ResponseUnexpectedException` 的子类）。
 
 捕获后可调用 `option.login_with_option_auth(force=True)` 刷新登录态：
 
@@ -153,6 +155,8 @@ async with option.new_jm_async_client() as client:
 ```
 
 对于会修改状态的写操作（如评论、收藏切换），请结合业务场景决定是否重放。
+
+若多个异步协程同时遇到 `AuthExpiredException`，避免每个协程都无协调地重复调用 `force=True`（否则会串行发起多次登录），建议由业务层用一个共享任务或信号合并为一次刷新后再重放请求。
 
 ## 3. jmcomic 内部做了什么（约定）
 

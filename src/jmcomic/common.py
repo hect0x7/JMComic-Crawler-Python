@@ -3,6 +3,7 @@ import json
 import os
 import re
 import time
+import warnings
 from threading import Thread
 from typing import (
     Any, Callable, Dict, Iterable, List,
@@ -18,8 +19,8 @@ __all__ = [
     'fix_filepath',
     'fix_suffix',
     'mkdir_if_not_exists',
-    'of_file_name',
-    'of_file_suffix',
+    'get_file_name',
+    'get_file_suffix',
     'suffix_not_equal',
     'files_of_dir',
     'parse_unicode_escape_text',
@@ -106,23 +107,23 @@ def mkdir_if_not_exists(dirpath: str):
         os.makedirs(dirpath, exist_ok=True)
 
 
-def _path_of(filepath) -> str:
+def _extract_path(filepath) -> str:
     filepath = os.fspath(filepath)
     return urlsplit(filepath).path if isinstance(filepath, str) and '://' in filepath else filepath
 
 
-def of_file_name(filepath: str, trim_suffix=False) -> str:
-    name = os.path.basename(_path_of(filepath))
+def get_file_name(filepath: str, trim_suffix=False) -> str:
+    name = os.path.basename(_extract_path(filepath))
     return os.path.splitext(name)[0] if trim_suffix else name
 
 
-def of_file_suffix(filepath: str, trim_comma=False) -> str:
-    ext = os.path.splitext(_path_of(filepath))[1]
-    return ext.lstrip('.') if trim_comma else ext
+def get_file_suffix(filepath: str, trim_dot=False) -> str:
+    ext = os.path.splitext(_extract_path(filepath))[1]
+    return ext.lstrip('.') if trim_dot else ext
 
 
 def suffix_not_equal(fp1: str, fp2: str) -> bool:
-    return of_file_suffix(fp1).lower() != of_file_suffix(fp2).lower()
+    return get_file_suffix(fp1).lower() != get_file_suffix(fp2).lower()
 
 
 def files_of_dir(abs_dir_path: str) -> List[str]:
@@ -253,7 +254,7 @@ class PackerUtil:
 
     @classmethod
     def decide_mode(cls, filepath: str) -> str:
-        suffix = of_file_suffix(filepath, trim_comma=True)
+        suffix = get_file_suffix(filepath, trim_dot=True)
         return cls.mode_yml if suffix == 'yaml' else suffix
 
     @classmethod
@@ -532,6 +533,10 @@ class Postmans:
         CurlCffiSessionPostman.postman_key: CurlCffiSessionPostman,
         'cffi': CurlCffiPostman,
     }
+    _legacy_fallback_map: Dict[str, str] = {
+        'requests': CurlCffiPostman.postman_key,
+        'requests-session': CurlCffiSessionPostman.postman_key,
+    }
 
     @classmethod
     def register(cls, clazz: Type[Postman], key: Optional[str] = None):
@@ -541,11 +546,14 @@ class Postmans:
     def get_impl_clazz(cls, key: str) -> Type[Postman]:
         clazz = cls.impl_clazz_dict.get(key, None)
         if clazz is None:
-            if key in ('requests', 'requests-session'):
-                raise AssertionError(
-                    f'postman "{key}" 已在 2.7.15 移除，请改用 "curl_cffi" / "curl_cffi_session"，'
-                    f'或继承 Postman 并通过 Postmans.register(...) 注册自定义实现'
+            fallback_key = cls._legacy_fallback_map.get(key)
+            if fallback_key is not None:
+                warnings.warn(
+                    f'postman "{key}" 已在 2.7.15 移除，已自动兼容回退到 "{fallback_key}"，建议将配置改为 "{fallback_key}"',
+                    UserWarning,
+                    stacklevel=2,
                 )
+                return cls.impl_clazz_dict[fallback_key]
             raise AssertionError(f'key "{key}" not found in registry of {Postman}')
         return clazz
 

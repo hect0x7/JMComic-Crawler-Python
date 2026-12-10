@@ -1154,6 +1154,7 @@ class JmImageTool:
         :param image: PIL.Image对象
         :param filepath: 保存文件路径
         """
+        mkdir_if_not_exists(os.path.dirname(filepath))
         image.save(filepath)
 
     @classmethod
@@ -1167,7 +1168,7 @@ class JmImageTool:
                      ) -> Image:
         """
         在内存中解密图片并返回 PIL.Image 对象（不落盘）。
-        :param num: 分割数，可以用 cls.calculate_segmentation_num / cls.get_num 计算；为 0 时直接返回原图
+        :param num: 分割数，可以用 cls.get_num / cls.get_num_by_url 计算；为 0 时直接返回原图
         :param img_src: 原始图片
         """
         if num == 0:
@@ -1210,7 +1211,7 @@ class JmImageTool:
                         ) -> None:
         """
         解密图片并保存
-        :param num: 分割数，可以用 cls.calculate_segmentation_num 计算
+        :param num: 分割数，可以用 cls.get_num / cls.get_num_by_url 计算
         :param img_src: 原始图片
         :param decoded_save_path: 解密图片的保存路径
         """
@@ -1256,12 +1257,12 @@ class JmImageTool:
         """
         获得图片分割数；自动兼容带查询参数的 URL，动图（.gif）直接返回 0。
         """
-        if of_file_suffix(url).lower() == '.gif':
+        if get_file_suffix(url).lower() == '.gif':
             return 0
         return cls.get_num(
             scramble_id,
             aid=JmcomicText.parse_to_jm_id(url),
-            filename=of_file_name(url, True),
+            filename=get_file_name(url, True),
         )
 
     @classmethod

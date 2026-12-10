@@ -591,7 +591,7 @@ class JmImageClient:
     @classmethod
     def img_is_not_need_to_decode(cls, data_original: str, _resp) -> bool:
         # https://cdn-msp2.18comic.vip/media/photos/498976/00027.gif?v=1697541064
-        return of_file_suffix(data_original).lower() == '.gif'
+        return get_file_suffix(data_original).lower() == '.gif'
 
     def download_album_cover(self, album_id, save_path: str, size: str = ''):
         self.download_image(
