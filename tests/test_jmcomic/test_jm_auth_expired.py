@@ -269,202 +269,198 @@ class TestAuthExpiredAndEmptyData(unittest.TestCase):
         self.assertIn('api1.example.com', async_calls[0])
         self.assertIn('api2.example.com', async_calls[1])
 
-    def test_html_redirect_to_login_and_401_raise_auth_expired_sync_and_async(self):
-        # 1. 最终落点为 /login -> AuthExpiredException（不依赖 redirect_count）
+    def test_html_targeted_auth_expired_boundary_sync_and_async(self):
+        # 1. raise_if_auth_expired 仅识别重定向到 /login；裸 HTTP 401 不判为 AuthExpiredException，/login 自身不误报
         redirect_resp = SimpleNamespace(
             status_code=200,
-            redirect_count=0,
+            redirect_count=1,
             url='https://html.example.com/login',
             text='<html>login</html>',
             content=b'<html>login</html>',
+            cookies={},
+            headers={},
         )
         with self.assertRaises(AuthExpiredException):
             JmHtmlClient.raise_if_auth_expired(redirect_resp, '/user/tester/favorite/albums')
 
-        # 2. 本身请求 /login 不误报；正常 200 页面/AJAX 通过校验
         JmHtmlClient.raise_if_auth_expired(redirect_resp, '/login')
-        ok_resp = SimpleNamespace(
-            status_code=200,
+        bare_401_resp = SimpleNamespace(
+            status_code=401,
             redirect_count=0,
             url='https://html.example.com/album/123',
-            text='<html>ok</html>',
-            content=b'<html>ok</html>',
+            text='Unauthorized',
+            content=b'Unauthorized',
             cookies={},
+            headers={},
         )
-        JmHtmlClient.raise_if_auth_expired(ok_resp, '/album/123')
-        JmHtmlClient.raise_if_auth_expired(ok_resp, '/ajax/user_daily_sign')
+        JmHtmlClient.raise_if_auth_expired(bare_401_resp, '/album/123')
 
-        # 3. 同步 HTML HTTP 401 -> AuthExpiredException 且不重试
-        sync_calls = []
-
+        # 2. 通用底层入口 (get_jm_html / get_jm_ajax / post_jm_ajax) 与签到/公开接口不挂全局切面，裸 401 或空响应不误报 AuthExpiredException
         def html_401(_m, url, **_kw):
-            sync_calls.append(url)
-            return SimpleNamespace(status_code=401, redirect_count=0, url=url, text='Unauthorized', content=b'Unauthorized')
-
-        hcli = JmHtmlClient(
-            postman=_DummyPostman(html_401),
-            domain_list=['h1.example.com', 'h2.example.com'],
-            retry_times=3,
-        )
-        with self.assertRaises(AuthExpiredException):
-            hcli.get_jm_html('/user/tester/favorite/albums')
-        self.assertEqual(len(sync_calls), 1)
-
-        # 4. 异步 HTML 重定向到 /login 与 HTTP 401 -> AuthExpiredException
-        async_calls = []
-
-        def async_redirect(_m, url, **_kw):
-            async_calls.append(url)
-            return SimpleNamespace(
-                status_code=200,
-                redirect_count=1,
-                url='https://h1.example.com/login',
-                text='<html>login</html>',
-                content=b'<html>login</html>',
-            )
-
-        ahcli = AsyncJmHtmlClient(
-            option=JmOption.default(),
-            domain_list=['h1.example.com', 'h2.example.com'],
-            retry_times=3,
-        )
-        ahcli._session = _DummyAsyncSession(async_redirect)
-        ahcli._has_setup = True
-
-        async def _run_async():
-            with self.assertRaises(AuthExpiredException):
-                await ahcli.get_jm_html('/user/tester/favorite/albums')
-
-        asyncio.run(_run_async())
-        self.assertEqual(len(async_calls), 1)
-
-    def test_html_ajax_and_raw_get_post_isolation_sync_and_async(self):
-        # 1. 同步 HTML AJAX 走 get_jm_ajax / post_jm_ajax -> 401 抛 AuthExpiredException 且不重试；底层 get/post 保持纯净
-        sync_401_calls = []
-
-        def sync_401(_m, url, **_kw):
-            sync_401_calls.append(url)
             return SimpleNamespace(
                 status_code=401,
                 redirect_count=0,
                 url=url,
                 text='Unauthorized',
                 content=b'Unauthorized',
+                cookies={},
                 headers={},
+                json=lambda: {'msg': ''},
             )
 
         hcli_401 = JmHtmlClient(
-            postman=_DummyPostman(sync_401),
-            domain_list=['h1.example.com', 'h2.example.com'],
-            retry_times=3,
+            postman=_DummyPostman(html_401),
+            domain_list=['h1.example.com'],
+            retry_times=0,
         )
-        with self.assertRaises(AuthExpiredException):
+        with self.assertRaises(ResponseUnexpectedException) as html_ctx:
+            hcli_401.get_jm_html('/album/123')
+        self.assertNotIsInstance(html_ctx.exception, AuthExpiredException)
+
+        with self.assertRaises(ResponseUnexpectedException) as sign_ctx:
             hcli_401.daily_checkin(daily_id='1')
-        self.assertEqual(len(sync_401_calls), 1)
+        self.assertNotIsInstance(sign_ctx.exception, AuthExpiredException)
 
-        with self.assertRaises(AuthExpiredException):
-            hcli_401.get_daily(daily_id='1')
-        self.assertEqual(len(sync_401_calls), 2)
+        self.assertEqual(hcli_401.get_jm_ajax('/ajax/user_daily_event').status_code, 401)
+        self.assertEqual(hcli_401.post_jm_ajax('/ajax/custom', data={'a': '1'}).status_code, 401)
 
-        with self.assertRaises(AuthExpiredException):
-            hcli_401.get_jm_ajax('/ajax/custom')
-        self.assertEqual(len(sync_401_calls), 3)
-
-        with self.assertRaises(AuthExpiredException):
-            hcli_401.post_jm_ajax('/ajax/custom', data={'a': '1'})
-        self.assertEqual(len(sync_401_calls), 4)
-
-        # 底层 get / post 保持纯净，不主动抛 AuthExpiredException
-        raw_get_resp = hcli_401.get('/ajax/user_daily_event')
-        self.assertEqual(raw_get_resp.status_code, 401)
-        raw_post_resp = hcli_401.post('/ajax/user_daily_sign', data={'daily_id': '1'})
-        self.assertEqual(raw_post_resp.status_code, 401)
-
-        # /login 401 不误判为 AuthExpiredException
         with self.assertRaises(ResponseUnexpectedException) as login_ctx:
             hcli_401.login('tester', 'bad_pwd')
         self.assertNotIsInstance(login_ctx.exception, AuthExpiredException)
 
-        # 2. 同步 HTML AJAX 重定向到 /login -> AuthExpiredException；底层 post 保持纯净
-        def sync_redirect(_m, url, **_kw):
-            return SimpleNamespace(
-                status_code=200,
-                redirect_count=1,
-                url='https://h1.example.com/login',
-                text='<html>login</html>',
-                content=b'<html>login</html>',
-            )
+        # 签到未登录真实返回 HTTP 200 + {"msg": ""} 时抛普通 ResponseUnexpectedException，不误抛 AuthExpiredException
+        def empty_sign(_m, url, **_kw):
+            return _make_raw_json_resp(url, {'msg': ''}, status_code=200)
 
-        hcli_redir = JmHtmlClient(
-            postman=_DummyPostman(sync_redirect),
+        hcli_sign = JmHtmlClient(postman=_DummyPostman(empty_sign), domain_list=['h1.example.com'], retry_times=0)
+        with self.assertRaises(ResponseUnexpectedException) as empty_sign_ctx:
+            hcli_sign.daily_checkin(daily_id='75')
+        self.assertNotIsInstance(empty_sign_ctx.exception, AuthExpiredException)
+
+        # 3. 同步与异步网页端：仅 5 类需登录用户操作（favorite_folder、收藏夹增删改移、加收藏、删收藏、发评论）定点抛 AuthExpiredException
+        def route_unauth_html(_m, url, **_kw):
+            if '/favorite/albums' in url:
+                return SimpleNamespace(
+                    status_code=200,
+                    redirect_count=1,
+                    url='https://h1.example.com/login',
+                    text='<html>' + ('login ' * 100) + '</html>',
+                    content=('<html>' + ('login ' * 100) + '</html>').encode('utf-8'),
+                    cookies={},
+                    headers={},
+                )
+            if url.endswith('/ajax/favorite_album'):
+                return _make_raw_json_resp(
+                    url,
+                    {
+                        'status': 0,
+                        'msg': '<div class="alert alert-dismissable alert-danger"><button type="button" class="close">×</button>您需要登錄到喜愛的圖片！</div>',
+                    },
+                )
+            if url.endswith('/ajax/delete_favorite_album'):
+                return _make_raw_json_resp(
+                    url,
+                    {
+                        'status': 0,
+                        'msg': '<div class="alert alert-dismissable alert-danger"><button type="button" class="close">×</button>刪除漫畫，請登入。</div>',
+                    },
+                )
+            if url.endswith('/ajax/album_comment'):
+                return _make_raw_json_resp(
+                    url,
+                    {
+                        'status': '0',
+                        'msg': '<div class="alert alert-dismissable alert-danger"><button type="button" class="close">×</button>請登錄評論此影片！</div>',
+                        'err': True,
+                    },
+                )
+            raise AssertionError(f'unexpected url: {url}')
+
+        hcli_unauth = JmHtmlClient(
+            postman=_DummyPostman(route_unauth_html),
             domain_list=['h1.example.com'],
-            retry_times=2,
+            retry_times=0,
         )
+        hcli_unauth._username = 'tester'
+
         with self.assertRaises(AuthExpiredException):
-            hcli_redir.add_favorite_album('123456')
-        self.assertEqual(hcli_redir.post('/ajax/favorite_album').url, 'https://h1.example.com/login')
+            hcli_unauth.favorite_folder()
+        with self.assertRaises(AuthExpiredException):
+            hcli_unauth.rename_favorite_folder('12', '新名')
+        with self.assertRaisesRegex(AuthExpiredException, '您需要登錄到喜愛的圖片'):
+            hcli_unauth.add_favorite_album('422866')
+        with self.assertRaisesRegex(AuthExpiredException, '刪除漫畫，請登入'):
+            hcli_unauth.delete_favorite_album('422866')
+        with self.assertRaisesRegex(AuthExpiredException, '^請登錄評論此影片！$'):
+            hcli_unauth.album_comment('422866', '测试')
 
-        # 3. 异步 HTML AJAX 401 / 重定向到 /login / 底层 get/post 保持纯净 / login 排除
-        async_401_calls = []
-
-        def async_401(_m, url, **_kw):
-            async_401_calls.append(url)
-            return SimpleNamespace(
-                status_code=401,
-                redirect_count=0,
-                url=url,
-                text='Unauthorized',
-                content=b'Unauthorized',
-                headers={},
-            )
+        ahcli_unauth = AsyncJmHtmlClient(
+            option=JmOption.default(),
+            domain_list=['h1.example.com'],
+            retry_times=0,
+        )
+        ahcli_unauth._username = 'tester'
+        ahcli_unauth._session = _DummyAsyncSession(route_unauth_html)
+        ahcli_unauth._has_setup = True
 
         ahcli_401 = AsyncJmHtmlClient(
             option=JmOption.default(),
-            domain_list=['h1.example.com', 'h2.example.com'],
-            retry_times=3,
+            domain_list=['h1.example.com'],
+            retry_times=0,
         )
-        ahcli_401._session = _DummyAsyncSession(async_401)
+        ahcli_401._session = _DummyAsyncSession(html_401)
         ahcli_401._has_setup = True
 
-        ahcli_redir = AsyncJmHtmlClient(
-            option=JmOption.default(),
-            domain_list=['h1.example.com'],
-            retry_times=2,
-        )
-        ahcli_redir._session = _DummyAsyncSession(sync_redirect)
-        ahcli_redir._has_setup = True
-
-        async def _run_ajax():
+        async def _run_async_checks():
             with self.assertRaises(AuthExpiredException):
+                await ahcli_unauth.favorite_folder()
+            with self.assertRaises(AuthExpiredException):
+                await ahcli_unauth.move_favorite_album('422866', '12')
+            with self.assertRaisesRegex(AuthExpiredException, '您需要登錄到喜愛的圖片'):
+                await ahcli_unauth.add_favorite_album('422866')
+            with self.assertRaisesRegex(AuthExpiredException, '刪除漫畫，請登入'):
+                await ahcli_unauth.delete_favorite_album('422866')
+            with self.assertRaisesRegex(AuthExpiredException, '^請登錄評論此影片！$'):
+                await ahcli_unauth.album_comment('422866', '测试')
+
+            with self.assertRaises(ResponseUnexpectedException) as a_html_ctx:
+                await ahcli_401.get_jm_html('/album/123')
+            self.assertNotIsInstance(a_html_ctx.exception, AuthExpiredException)
+
+            with self.assertRaises(ResponseUnexpectedException) as a_sign_ctx:
                 await ahcli_401.daily_checkin(daily_id='1')
-            self.assertEqual(len(async_401_calls), 1)
+            self.assertNotIsInstance(a_sign_ctx.exception, AuthExpiredException)
 
-            with self.assertRaises(AuthExpiredException):
-                await ahcli_401.get_daily(daily_id='1')
-            self.assertEqual(len(async_401_calls), 2)
+        asyncio.run(_run_async_checks())
 
-            with self.assertRaises(AuthExpiredException):
-                await ahcli_401.get_jm_ajax('/ajax/custom')
-            self.assertEqual(len(async_401_calls), 3)
+        # 4. 非未登录的业务失败（如重复收藏、评论过快）仍抛普通 ResponseUnexpectedException；评论成功时即使正文包含提示词也不误报
+        def route_biz_html(_m, url, **kw):
+            if url.endswith('/ajax/favorite_album'):
+                return _make_raw_json_resp(
+                    url,
+                    {
+                        'status': 0,
+                        'msg': '<div class="alert alert-danger"><button type="button" class="close">×</button>此圖片已經在您最喜愛的清單！</div>',
+                    },
+                )
+            if url.endswith('/ajax/album_comment'):
+                data = kw.get('data') or {}
+                if data.get('comment') == '請登錄評論此影片！':
+                    return _make_raw_json_resp(url, {'err': False, 'cid': 9527, 'msg': '請登錄評論此影片！'})
+                return _make_raw_json_resp(url, {'err': True, 'msg': '發言過快，請稍後再試'})
+            raise AssertionError(f'unexpected url: {url}')
 
-            with self.assertRaises(AuthExpiredException):
-                await ahcli_401.post_jm_ajax('/ajax/custom', data={'a': '1'})
-            self.assertEqual(len(async_401_calls), 4)
+        hcli_biz = JmHtmlClient(postman=_DummyPostman(route_biz_html), domain_list=['h1.example.com'], retry_times=0)
+        with self.assertRaises(ResponseUnexpectedException) as dup_ctx:
+            hcli_biz.add_favorite_album('422866')
+        self.assertNotIsInstance(dup_ctx.exception, AuthExpiredException)
 
-            # 底层 async get/post 保持纯净
-            a_raw_get = await ahcli_401.get('/ajax/user_daily_event')
-            self.assertEqual(a_raw_get.status_code, 401)
-            a_raw_post = await ahcli_redir.post('/ajax/favorite_album')
-            self.assertEqual(a_raw_post.url, 'https://h1.example.com/login')
+        with self.assertRaises(ResponseUnexpectedException) as fast_ctx:
+            hcli_biz.album_comment('422866', '刷屏')
+        self.assertNotIsInstance(fast_ctx.exception, AuthExpiredException)
 
-            with self.assertRaises(AuthExpiredException):
-                await ahcli_redir.add_favorite_album('123456')
-
-            with self.assertRaises(ResponseUnexpectedException) as a_login_ctx:
-                await ahcli_401.login('tester', 'bad_pwd')
-            self.assertNotIsInstance(a_login_ctx.exception, AuthExpiredException)
-
-        asyncio.run(_run_ajax())
+        ok_cmt = hcli_biz.album_comment('422866', '請登錄評論此影片！')
+        self.assertEqual(ok_cmt.cid, 9527)
 
     def test_requests_postman_fallback_to_curl_cffi_with_warning(self):
         for legacy_key, expected_cls, expected_target in (

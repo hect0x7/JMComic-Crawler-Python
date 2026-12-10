@@ -168,7 +168,6 @@ class Test_Favorite(unittest.TestCase):
             client.API_FAVORITE_FOLDER,
             get=False,
             data={'type': 'edit', 'folder_id': '99', 'folder_name': '改名夹'},
-            retry_times=0,
         )
 
         self.assertIs(JmApiClient.delete_favorite_folder(client, 99), ok_resp)
@@ -176,7 +175,6 @@ class Test_Favorite(unittest.TestCase):
             client.API_FAVORITE_FOLDER,
             get=False,
             data={'type': 'del', 'folder_id': '99'},
-            retry_times=0,
         )
 
         self.assertIs(JmApiClient.move_favorite_album(client, 'JM12345', 99), ok_resp)
@@ -184,7 +182,6 @@ class Test_Favorite(unittest.TestCase):
             client.API_FAVORITE_FOLDER,
             get=False,
             data={'type': 'move', 'folder_id': '99', 'aid': '12345'},
-            retry_times=0,
         )
 
         # status != 'ok' 时抛出带服务端提示的异常
@@ -193,7 +190,7 @@ class Test_Favorite(unittest.TestCase):
         with self.assertRaisesRegex(ResponseUnexpectedException, '該收藏夾裡還有漫畫'):
             JmApiClient.delete_favorite_folder(client, 99)
 
-        # add_favorite_album 传入非 '0' folder_id 时执行两步：先 /favorite，再 /favorite_folder move，并返回 add 响应
+        # add_favorite_album 传入非 '0' folder_id 时执行两步：先 /favorite (retry_times=0)，再 /favorite_folder move (幂等可重试)，并返回 add 响应
         add_resp = _make_encrypted_api_resp({'status': 'ok', 'type': 'add', 'msg': '已加入收藏'})
         move_resp = _make_encrypted_api_resp({'status': 'ok', 'msg': '移動資料夾成功'})
         client.req_api = Mock(side_effect=[add_resp, move_resp])
@@ -201,10 +198,11 @@ class Test_Favorite(unittest.TestCase):
         self.assertIs(result, add_resp)
         self.assertEqual(client.req_api.call_count, 2)
         self.assertEqual(client.req_api.call_args_list[0].args, (client.API_FAVORITE,))
+        self.assertEqual(client.req_api.call_args_list[0].kwargs.get('retry_times'), 0)
         self.assertEqual(client.req_api.call_args_list[1].args, (client.API_FAVORITE_FOLDER,))
         self.assertEqual(
             client.req_api.call_args_list[1].kwargs,
-            {'get': False, 'data': {'type': 'move', 'folder_id': '2036724', 'aid': '12345'}, 'retry_times': 0},
+            {'get': False, 'data': {'type': 'move', 'folder_id': '2036724', 'aid': '12345'}},
         )
 
     def test_async_api_favorite_folder_crud_and_two_step_add(self):
@@ -225,7 +223,6 @@ class Test_Favorite(unittest.TestCase):
             client.API_FAVORITE_FOLDER,
             get=False,
             data={'type': 'edit', 'folder_id': '99', 'folder_name': '改名夹'},
-            retry_times=0,
         )
 
         self.assertIs(asyncio.run(AsyncJmApiClient.delete_favorite_folder(client, 99)), ok_resp)
@@ -233,7 +230,6 @@ class Test_Favorite(unittest.TestCase):
             client.API_FAVORITE_FOLDER,
             get=False,
             data={'type': 'del', 'folder_id': '99'},
-            retry_times=0,
         )
 
         self.assertIs(asyncio.run(AsyncJmApiClient.move_favorite_album(client, 'JM12345', 99)), ok_resp)
@@ -241,7 +237,6 @@ class Test_Favorite(unittest.TestCase):
             client.API_FAVORITE_FOLDER,
             get=False,
             data={'type': 'move', 'folder_id': '99', 'aid': '12345'},
-            retry_times=0,
         )
 
         add_resp = _make_encrypted_api_resp({'status': 'ok', 'type': 'add', 'msg': '已加入收藏'})
@@ -250,10 +245,11 @@ class Test_Favorite(unittest.TestCase):
         result = asyncio.run(AsyncJmApiClient.add_favorite_album(client, '12345', folder_id='2036724'))
         self.assertIs(result, add_resp)
         self.assertEqual(client.req_api.await_count, 2)
+        self.assertEqual(client.req_api.await_args_list[0].kwargs.get('retry_times'), 0)
         self.assertEqual(client.req_api.await_args_list[1].args, (client.API_FAVORITE_FOLDER,))
         self.assertEqual(
             client.req_api.await_args_list[1].kwargs,
-            {'get': False, 'data': {'type': 'move', 'folder_id': '2036724', 'aid': '12345'}, 'retry_times': 0},
+            {'get': False, 'data': {'type': 'move', 'folder_id': '2036724', 'aid': '12345'}},
         )
 
     def test_api_album_comment_unified_resp_sync_and_async(self):
@@ -398,6 +394,11 @@ class Test_Favorite(unittest.TestCase):
             sync_client.album_comment('422866', 'hi')
         self.assertEqual(len(sync_calls), 3)
 
+        # 幂等操作（rename / move / delete_folder）保留默认多域名重试：retry_times=3 -> 共尝试 4 次
+        with self.assertRaises(Exception):
+            sync_client.rename_favorite_folder('99', 'new_name')
+        self.assertEqual(len(sync_calls), 3 + 4)
+
         with self.assertRaises(ValueError):
             sync_client.post('/favorite', retry_times=-1)
 
@@ -456,6 +457,11 @@ class Test_Favorite(unittest.TestCase):
             asyncio.run(async_client.album_comment('422866', 'hi'))
         self.assertEqual(len(async_calls), 3)
 
+        # 异步幂等操作同样保留默认多域名重试：_retry_times=3 -> 共尝试 4 次
+        with self.assertRaises(Exception):
+            asyncio.run(async_client.move_favorite_album('422866', '99'))
+        self.assertEqual(len(async_calls), 3 + 4)
+
         with self.assertRaises(ValueError):
             asyncio.run(async_client._request_with_retry('/favorite', get=False, retry_times=-1))
 
@@ -479,24 +485,24 @@ class Test_Favorite(unittest.TestCase):
         err_nonempty = make_html_resp('<script>toastr[\'error\']("該收藏夾裡還有漫畫，請先刪除漫畫")</script>')
         no_toastr = make_html_resp('<html><body>no toastr</body></html>')
         welcome_only = make_html_resp('<script>toastr[\'success\']("Welcome alice!<br>")</script>')
-        auth_401 = make_html_resp('Unauthorized', status_code=401)
+        auth_redirect = make_html_resp('<html>login</html>', url='https://example.com/login', redirect_count=1)
 
-        # 1. Sync HTML
+        # 1. Sync HTML: create_favorite_folder 禁用重试 (retry_times=0)，其余幂等操作保留默认重试
         sync_cli = object.__new__(JmHtmlClient)
         sync_cli._username = 'alice'
-        sync_cli.post = Mock(side_effect=[ok_add, ok_edit, ok_del, ok_move, err_nonempty, no_toastr, welcome_only, auth_401])
+        sync_cli.post = Mock(side_effect=[ok_add, ok_edit, ok_del, ok_move, err_nonempty, no_toastr, welcome_only, auth_redirect])
 
         self.assertIs(JmHtmlClient.create_favorite_folder(sync_cli, '新夹'), ok_add)
         sync_cli.post.assert_called_with('/user/alice/favorite/albums', data={'addfolder-name': '新夹'}, retry_times=0)
 
         self.assertIs(JmHtmlClient.rename_favorite_folder(sync_cli, 99, '改名夹'), ok_edit)
-        sync_cli.post.assert_called_with('/user/alice/favorite/albums', data={'editfolder-fid': '99', 'editfolder-name': '改名夹'}, retry_times=0)
+        sync_cli.post.assert_called_with('/user/alice/favorite/albums', data={'editfolder-fid': '99', 'editfolder-name': '改名夹'})
 
         self.assertIs(JmHtmlClient.delete_favorite_folder(sync_cli, 99), ok_del)
-        sync_cli.post.assert_called_with('/user/alice/favorite/albums', data={'deletefolder-name': '99'}, retry_times=0)
+        sync_cli.post.assert_called_with('/user/alice/favorite/albums', data={'deletefolder-name': '99'})
 
         self.assertIs(JmHtmlClient.move_favorite_album(sync_cli, 'JM12345', 99), ok_move)
-        sync_cli.post.assert_called_with('/user/alice/favorite/albums', data={'movefolder-fid': '99', 'movefolder-aid': '12345'}, retry_times=0)
+        sync_cli.post.assert_called_with('/user/alice/favorite/albums', data={'movefolder-fid': '99', 'movefolder-aid': '12345'})
 
         with self.assertRaisesRegex(ResponseUnexpectedException, '該收藏夾裡還有漫畫'):
             JmHtmlClient.delete_favorite_folder(sync_cli, 99)
@@ -512,7 +518,7 @@ class Test_Favorite(unittest.TestCase):
         with self.assertRaisesRegex(JmcomicException, 'username'):
             JmHtmlClient.create_favorite_folder(sync_cli, '新夹')
 
-        # 2. Async HTML
+        # 2. Async HTML: create_favorite_folder 禁用重试 (retry_times=0)，其余幂等操作保留默认重试
         async_cli = object.__new__(AsyncJmHtmlClient)
         async_cli._username = 'alice'
         async_cli.post = AsyncMock(side_effect=[ok_add, ok_edit, ok_del, ok_move, err_nonempty])
@@ -521,13 +527,13 @@ class Test_Favorite(unittest.TestCase):
         async_cli.post.assert_awaited_with('/user/alice/favorite/albums', data={'addfolder-name': '新夹'}, retry_times=0)
 
         self.assertIs(asyncio.run(AsyncJmHtmlClient.rename_favorite_folder(async_cli, 99, '改名夹')), ok_edit)
-        async_cli.post.assert_awaited_with('/user/alice/favorite/albums', data={'editfolder-fid': '99', 'editfolder-name': '改名夹'}, retry_times=0)
+        async_cli.post.assert_awaited_with('/user/alice/favorite/albums', data={'editfolder-fid': '99', 'editfolder-name': '改名夹'})
 
         self.assertIs(asyncio.run(AsyncJmHtmlClient.delete_favorite_folder(async_cli, 99)), ok_del)
-        async_cli.post.assert_awaited_with('/user/alice/favorite/albums', data={'deletefolder-name': '99'}, retry_times=0)
+        async_cli.post.assert_awaited_with('/user/alice/favorite/albums', data={'deletefolder-name': '99'})
 
         self.assertIs(asyncio.run(AsyncJmHtmlClient.move_favorite_album(async_cli, 'JM12345', 99)), ok_move)
-        async_cli.post.assert_awaited_with('/user/alice/favorite/albums', data={'movefolder-fid': '99', 'movefolder-aid': '12345'}, retry_times=0)
+        async_cli.post.assert_awaited_with('/user/alice/favorite/albums', data={'movefolder-fid': '99', 'movefolder-aid': '12345'})
 
         with self.assertRaisesRegex(ResponseUnexpectedException, '該收藏夾裡還有漫畫'):
             asyncio.run(AsyncJmHtmlClient.delete_favorite_folder(async_cli, 99))

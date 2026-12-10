@@ -123,7 +123,7 @@ client.login(option.auth.username, option.auth.password)
 
 ### 2.4 长驻服务遇到登录失效后强制续登
 
-在长期运行的服务（如 Bot、Web 后台）中，缓存的 cookies 可能会过期。移动端接口返回明确的会话失效响应（HTTP 401 或响应 `code == 401`，且解密结果均为 `auth_fail`），或网页端受保护页面重定向到 `/login` 时，会抛出 `AuthExpiredException`（`ResponseUnexpectedException` 的子类）。
+在长期运行的服务（如 Bot、Web 后台）中，缓存的 cookies 可能会过期。当需登录的用户操作检测到会话失效时——移动端接口返回加密的 `auth_fail` 会话失效响应（HTTP 401 或响应 `code == 401`），或网页端的收藏夹与评论写操作检测到未登录（收藏夹页面与管理请求被重定向到 `/login`，或添加收藏、取消收藏、发表评论返回未登录提示）——会抛出 `AuthExpiredException`（`ResponseUnexpectedException` 的子类）；公开浏览与下载接口不会被误拦截。
 
 捕获后可调用 `option.login_with_option_auth(force=True)` 刷新登录态：
 

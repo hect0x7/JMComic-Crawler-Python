@@ -469,7 +469,6 @@ class AsyncJmHtmlClient(AbstractAsyncJmClient):
 
     async def get_jm_html(self, url, require_200=True, **kwargs):
         response = await self.get(url, **kwargs)
-        JmHtmlClient.raise_if_auth_expired(response, url)
         if require_200 and response.status_code != 200:
             JmHtmlClient.check_special_http_code(response)
             JmHtmlClient.raise_request_error(response)
@@ -480,17 +479,13 @@ class AsyncJmHtmlClient(AbstractAsyncJmClient):
         """
         请求禁漫网页端 GET AJAX 接口的入口
         """
-        response = await self.get(url, **kwargs)
-        JmHtmlClient.raise_if_auth_expired(response, url)
-        return response
+        return await self.get(url, **kwargs)
 
     async def post_jm_ajax(self, url, **kwargs):
         """
         请求禁漫网页端 POST AJAX 接口的入口
         """
-        response = await self.post(url, **kwargs)
-        JmHtmlClient.raise_if_auth_expired(response, url)
-        return response
+        return await self.post(url, **kwargs)
 
     async def fetch_detail_entity(self, jmid, prefix: str) -> DetailType:
         jmid = JmcomicText.parse_to_jm_id(jmid)
@@ -599,10 +594,12 @@ class AsyncJmHtmlClient(AbstractAsyncJmClient):
         if username == '':
             ExceptionTool.require_true(self._username is not None, 'favorite_folder方法需要传username参数')
             username = self._username
+        url = f'/user/{username}/favorite/albums'
         response = await self.get_jm_html(
-            f'/user/{username}/favorite/albums',
+            url,
             params={'page': page, 'o': order_by, 'folder': folder_id},
         )
+        JmHtmlClient.raise_if_auth_expired(response, url)
         return JmPageTool.parse_html_to_favorite_page(response.text, page)
 
     async def add_favorite_album(self, album_id, folder_id='0', rollback_when_mismatch: bool = True):
@@ -611,40 +608,46 @@ class AsyncJmHtmlClient(AbstractAsyncJmClient):
             '/ajax/favorite_album',
             data={'album_id': aid, 'fid': str(folder_id)},
         )
-        result = response.json()
-        if result['status'] != 1:
-            msg = parse_unicode_escape_text(result['msg'])
-            JmHtmlClient.raise_request_error(
-                response,
-                PatternTool.match_or_default(msg, JmcomicText.pattern_ajax_favorite_msg, msg),
-            )
-        return response
+        return JmHtmlClient._check_ajax_favorite_resp(
+            response,
+            '/ajax/favorite_album',
+            JmHtmlClient.HTML_AJAX_ADD_FAVORITE_AUTH_MSG,
+        )
 
     async def delete_favorite_album(self, album_id, folder_id='0', rollback_when_mismatch: bool = True):
         aid = JmcomicText.parse_to_jm_id(album_id)
         response = await self.post_jm_ajax('/ajax/delete_favorite_album', data={'album_id': aid})
-        result = response.json()
-        if result['status'] != 1:
-            msg = parse_unicode_escape_text(result['msg'])
-            JmHtmlClient.raise_request_error(
-                response,
-                PatternTool.match_or_default(msg, JmcomicText.pattern_ajax_favorite_msg, msg),
-            )
-        return response
+        return JmHtmlClient._check_ajax_favorite_resp(
+            response,
+            '/ajax/delete_favorite_album',
+            JmHtmlClient.HTML_AJAX_DEL_FAVORITE_AUTH_MSG,
+        )
 
-    async def _edit_favorite_folder(self, data: dict[str, str], username: str, method_name: str):
+    async def _edit_favorite_folder(
+            self,
+            data: dict[str, str],
+            username: str,
+            method_name: str,
+            retry_times: int | None = None,
+    ):
         user = JmHtmlClient._resolve_favorite_username(self, username, method_name)
         url = f'/user/{user}/favorite/albums'
-        response = await self.post(url, data=data, retry_times=0)
+        post_kwargs = {'retry_times': retry_times} if retry_times is not None else {}
+        response = await self.post(url, data=data, **post_kwargs)
         JmHtmlClient.raise_if_auth_expired(response, url)
         return JmHtmlClient._check_favorite_folder_html_resp(response)
 
     async def create_favorite_folder(self, folder_name: str, username: str = ''):
-        """网页端新建收藏夹（POST /user/{username}/favorite/albums，禁用自动重试）。"""
-        return await self._edit_favorite_folder({'addfolder-name': folder_name}, username, 'create_favorite_folder')
+        """网页端新建收藏夹（POST /user/{username}/favorite/albums，非幂等操作禁用自动重试）。"""
+        return await self._edit_favorite_folder(
+            {'addfolder-name': folder_name},
+            username,
+            'create_favorite_folder',
+            retry_times=0,
+        )
 
     async def rename_favorite_folder(self, folder_id, folder_name: str, username: str = ''):
-        """网页端重命名收藏夹（POST /user/{username}/favorite/albums，禁用自动重试）。"""
+        """网页端重命名收藏夹（POST /user/{username}/favorite/albums）。"""
         return await self._edit_favorite_folder(
             {'editfolder-fid': str(folder_id), 'editfolder-name': folder_name},
             username,
@@ -652,7 +655,7 @@ class AsyncJmHtmlClient(AbstractAsyncJmClient):
         )
 
     async def delete_favorite_folder(self, folder_id, username: str = ''):
-        """网页端删除空收藏夹（POST /user/{username}/favorite/albums，禁用自动重试，要求收藏夹为空）。"""
+        """网页端删除空收藏夹（POST /user/{username}/favorite/albums，要求收藏夹为空）。"""
         return await self._edit_favorite_folder({'deletefolder-name': str(folder_id)}, username, 'delete_favorite_folder')
 
     async def move_favorite_album(self, album_id, folder_id, username: str = ''):
@@ -726,20 +729,8 @@ class AsyncJmHtmlClient(AbstractAsyncJmClient):
             'album.comment',
             f'{aid}: [{comment}]' + (f' to ({comment_id})' if comment_id is not None else ''),
         )
-        kwargs.setdefault('retry_times', 0)
-        response = await self.post_jm_ajax('/ajax/album_comment', data=data, **kwargs)
-        json_resp = JmJsonResp(response)
-        json_resp.require_success()
-        res = json_resp.json()
-        if not isinstance(res, dict) or res.get('err') is not False:
-            msg = res.get('msg') if isinstance(res, dict) else None
-            JmHtmlClient.raise_request_error(response, msg)
-        result = JmAlbumCommentResp(
-            response,
-            cid=res.get('cid'),
-            msg=str(res.get('msg', '')),
-            raw_data=res,
-        )
+        response = await self.post_jm_ajax('/ajax/album_comment', data=data, retry_times=0)
+        result = JmHtmlClient._parse_ajax_comment_resp(response, '/ajax/album_comment')
         jm_log('album.comment', f'{aid}: [{comment}] ← ({result.cid})')
         return result
 
@@ -1224,32 +1215,33 @@ class AsyncJmApiClient(AbstractAsyncJmClient):
         return await self.toggle_favorite_album(album_id, folder_id, expected_type='remove',
                                                 rollback_when_mismatch=rollback_when_mismatch)
 
-    async def _edit_favorite_folder(self, data: dict[str, str]) -> JmApiResp:
+    async def _edit_favorite_folder(self, data: dict[str, str], retry_times: int | None = None) -> JmApiResp:
         """
         移动端 POST /favorite_folder 统一写入口。
-        对齐官方 2.1.15 APK HttpUtil.fetchPost 不自动重试的行为，强制 retry_times=0。
+        默认保留多域名重试，非幂等操作（如新建收藏夹）可显式传入 retry_times=0。
         """
+        req_kwargs = {'retry_times': retry_times} if retry_times is not None else {}
         resp = await self.req_api(
             self.API_FAVORITE_FOLDER,
             get=False,
             data=data,
-            retry_times=0,
+            **req_kwargs,
         )
         self.require_resp_status_ok(resp)
         return resp
 
     async def create_favorite_folder(self, folder_name: str, username: str = '') -> JmApiResp:
         """
-        新建收藏夹（POST /favorite_folder, type='add'，禁用自动重试以防重复建夹）。
+        新建收藏夹（POST /favorite_folder, type='add'，非幂等操作禁用自动重试以防重复建夹）。
         注：接口返回仅含 status/msg，不含新夹 FID，如需 FID 可随后调用 favorite_folder() 查询；username 为网页端兼容参数，移动端忽略。
         """
         return await self._edit_favorite_folder({
             'type': 'add',
             'folder_name': folder_name,
-        })
+        }, retry_times=0)
 
     async def rename_favorite_folder(self, folder_id, folder_name: str, username: str = '') -> JmApiResp:
-        """重命名收藏夹（POST /favorite_folder, type='edit'，禁用自动重试；username 为网页端兼容参数，移动端忽略）。"""
+        """重命名收藏夹（POST /favorite_folder, type='edit'；username 为网页端兼容参数，移动端忽略）。"""
         return await self._edit_favorite_folder({
             'type': 'edit',
             'folder_id': str(folder_id),
@@ -1258,7 +1250,7 @@ class AsyncJmApiClient(AbstractAsyncJmClient):
 
     async def delete_favorite_folder(self, folder_id, username: str = '') -> JmApiResp:
         """
-        删除收藏夹（POST /favorite_folder, type='del'，禁用自动重试；username 为网页端兼容参数，移动端忽略）。
+        删除收藏夹（POST /favorite_folder, type='del'；username 为网页端兼容参数，移动端忽略）。
         注意：服务端要求收藏夹为空，若仍有漫画会返回 fail 并抛出异常。
         """
         return await self._edit_favorite_folder({
@@ -1268,7 +1260,7 @@ class AsyncJmApiClient(AbstractAsyncJmClient):
 
     async def move_favorite_album(self, album_id, folder_id, username: str = '') -> JmApiResp:
         """
-        将已收藏的本子移动到指定收藏夹（POST /favorite_folder, type='move'，禁用自动重试；username 为网页端兼容参数，移动端忽略）。
+        将已收藏的本子移动到指定收藏夹（POST /favorite_folder, type='move'；username 为网页端兼容参数，移动端忽略）。
         注意：目标 folder_id 必须是已创建的真实收藏夹 FID，服务端不接受 '0'。
         """
         return await self._edit_favorite_folder({
