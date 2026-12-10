@@ -148,6 +148,7 @@ async def main():
         except MissingAlbumPhotoException as e:
             print(f'id={e.error_jmid}的本子不存在')
         except AuthExpiredException:
+            # 移动端 API 返回 401，或网页端调用收藏夹/评论等需登录接口发现会话失效时触发
             print('登录已失效，需要重新登录')
             # 配置了 option.auth 账号密码时，可直接原地刷新当前长驻客户端
             # await option.login_with_option_auth_async(force=True, client=cl)

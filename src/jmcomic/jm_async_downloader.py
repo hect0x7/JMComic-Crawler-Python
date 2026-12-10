@@ -23,7 +23,6 @@ from .jm_task_context import (
     bind_jm_task_context,
     JTC,
 )
-from .jm_toolkit import JmImageTool
 
 
 class JmAsyncDownloader(BaseDownloader):
@@ -247,68 +246,23 @@ class JmAsyncDownloader(BaseDownloader):
             return
 
         decode_image = self.option.decide_download_image_decode(image)
+        scramble_id = int(image.scramble_id) if image.scramble_id else None
 
         # 异步下载图片（受 image semaphore 限流，并将解密写盘过程也锁入信号量范围内，防大字节积压）
         async with self._image_semaphore:
             # 排队期间可能被取消；执行 I/O 前必须再次检查。
             self.raise_if_cancelled()
             img_resp = await self.client.get_jm_image(image.download_url)
-            img_bytes = img_resp.content
-
-            # 提交到线程池解密并保存
-            if decode_image and image.scramble_id:
-                await self._run_in_decode_pool(
-                    self._decode_and_save,
-                    img_bytes,
-                    int(image.scramble_id),
-                    int(image.aid),
-                    image.img_file_name,
-                    img_save_path,
-                )
-            else:
-                # 不解密保存。对齐 sync transfer_to(decode_image=False)：
-                # 当目标后缀与原图后缀不一致时，需经 PIL 做格式转换。
-                from .common import suffix_not_equal
-                need_convert = suffix_not_equal(image.download_url, img_save_path)
-                await self._run_in_decode_pool(
-                    self._save_raw,
-                    img_bytes,
-                    img_save_path,
-                    need_convert,
-                )
+            img_resp.require_success()
+            await self._run_in_decode_pool(
+                img_resp.transfer_to,
+                img_save_path,
+                scramble_id,
+                decode_image,
+                image.download_url,
+            )
 
         await self.after_image(image, img_save_path)
-
-    # ======================================================================
-    # 磁盘写入（在线程池中执行）
-    # ======================================================================
-
-    @staticmethod
-    def _decode_and_save(image_bytes, scramble_id, aid, img_file_name, save_path):
-        """
-        解密图片并保存到磁盘（在线程池中执行）。
-        与 Sync 版对齐的直接写文件方式。
-        保存目录已由 decide_image_filepath(ensure_exists=True) 创建，此处不重复 makedirs。
-        """
-        num = JmImageTool.get_num(scramble_id, aid, img_file_name)
-        img_src = JmImageTool.open_image(image_bytes)
-        try:
-            JmImageTool.decode_and_save(num, img_src, save_path)
-        finally:
-            img_src.close()
-
-    @staticmethod
-    def _save_raw(image_bytes, save_path, need_convert=False):
-        """
-        不解密保存。
-        - need_convert=False：直接写原始字节（如 .gif，或后缀与原图一致时）。
-        - need_convert=True：经 PIL 按 save_path 后缀做格式转换（对齐 sync save_resp_img）。
-        """
-        JmImageTool.save_image_bytes(
-            image_bytes,
-            save_path,
-            need_convert=need_convert,
-        )
 
     # ======================================================================
     # 生命周期

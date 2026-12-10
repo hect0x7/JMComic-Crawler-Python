@@ -28,11 +28,11 @@ from .jm_entity import (
     DetailEntity, JmAlbumDetail, JmPhotoDetail, JmSearchPage, JmCategoryPage,
     JmFavoritePage, DetailType, JmAlbumCommentPage,
 )
-from .jm_exception import AuthExpiredException, JmcomicException, RequestRetryAllFailException
+from .jm_exception import JmcomicException, RequestRetryAllFailException
 from .jm_option import JmOption
 from .jm_toolkit import (
     JmcomicText, JmCryptoTool, JmApiAdaptTool, JmPageTool,
-    ExceptionTool, PatternTool, parse_unicode_escape_text,
+    ExceptionTool, PatternTool,
 )
 
 
@@ -354,8 +354,6 @@ class AbstractAsyncJmClient(AsyncJmcomicClient):
                 if ts is None:
                     return self.raise_if_resp_should_retry(resp, is_image=is_image)
                 return self.raise_if_resp_should_retry(resp, is_image=is_image, ts=ts)
-            except AuthExpiredException:
-                raise
             except (curl_requests.exceptions.RequestException, OSError, JmcomicException) as e:
                 if domain is not None and fail_dict is not None:
                     fail_dict[domain] = fail_dict.get(domain, 0) + 1
@@ -467,25 +465,13 @@ class AsyncJmHtmlClient(AbstractAsyncJmClient):
             base_headers.update(latest_headers)
         kwargs['headers'] = base_headers
 
-    async def get_jm_html(self, url, require_200=True, **kwargs):
+    async def get_jm_html(self, url, **kwargs):
         response = await self.get(url, **kwargs)
-        if require_200 and response.status_code != 200:
+        if response.status_code != 200:
             JmHtmlClient.check_special_http_code(response)
             JmHtmlClient.raise_request_error(response)
         JmHtmlClient.require_resp_success_else_raise(response, url)
         return response
-
-    async def get_jm_ajax(self, url, **kwargs):
-        """
-        请求禁漫网页端 GET AJAX 接口的入口
-        """
-        return await self.get(url, **kwargs)
-
-    async def post_jm_ajax(self, url, **kwargs):
-        """
-        请求禁漫网页端 POST AJAX 接口的入口
-        """
-        return await self.post(url, **kwargs)
 
     async def fetch_detail_entity(self, jmid, prefix: str) -> DetailType:
         jmid = JmcomicText.parse_to_jm_id(jmid)
@@ -591,9 +577,7 @@ class AsyncJmHtmlClient(AbstractAsyncJmClient):
                               folder_id='0',
                               username='',
                               ) -> JmFavoritePage:
-        if username == '':
-            ExceptionTool.require_true(self._username is not None, 'favorite_folder方法需要传username参数')
-            username = self._username
+        username = JmHtmlClient._resolve_favorite_username(self, username, 'favorite_folder')
         url = f'/user/{username}/favorite/albums'
         response = await self.get_jm_html(
             url,
@@ -604,23 +588,23 @@ class AsyncJmHtmlClient(AbstractAsyncJmClient):
 
     async def add_favorite_album(self, album_id, folder_id='0', rollback_when_mismatch: bool = True):
         aid = JmcomicText.parse_to_jm_id(album_id)
-        response = await self.post_jm_ajax(
+        response = await self.post(
             '/ajax/favorite_album',
             data={'album_id': aid, 'fid': str(folder_id)},
         )
         return JmHtmlClient._check_ajax_favorite_resp(
             response,
             '/ajax/favorite_album',
-            JmHtmlClient.HTML_AJAX_ADD_FAVORITE_AUTH_MSG,
+            JmcomicText.HTML_AJAX_ADD_FAVORITE_AUTH_MSG,
         )
 
     async def delete_favorite_album(self, album_id, folder_id='0', rollback_when_mismatch: bool = True):
         aid = JmcomicText.parse_to_jm_id(album_id)
-        response = await self.post_jm_ajax('/ajax/delete_favorite_album', data={'album_id': aid})
+        response = await self.post('/ajax/delete_favorite_album', data={'album_id': aid})
         return JmHtmlClient._check_ajax_favorite_resp(
             response,
             '/ajax/delete_favorite_album',
-            JmHtmlClient.HTML_AJAX_DEL_FAVORITE_AUTH_MSG,
+            JmcomicText.HTML_AJAX_DEL_FAVORITE_AUTH_MSG,
         )
 
     async def _edit_favorite_folder(
@@ -628,12 +612,11 @@ class AsyncJmHtmlClient(AbstractAsyncJmClient):
             data: dict[str, str],
             username: str,
             method_name: str,
-            retry_times: int | None = None,
+            **kwargs,
     ):
         user = JmHtmlClient._resolve_favorite_username(self, username, method_name)
         url = f'/user/{user}/favorite/albums'
-        post_kwargs = {'retry_times': retry_times} if retry_times is not None else {}
-        response = await self.post(url, data=data, **post_kwargs)
+        response = await self.post(url, data=data, **kwargs)
         JmHtmlClient.raise_if_auth_expired(response, url)
         return JmHtmlClient._check_favorite_folder_html_resp(response)
 
@@ -678,7 +661,7 @@ class AsyncJmHtmlClient(AbstractAsyncJmClient):
 
     async def get_daily(self, user_id: str | None = None, daily_id: str | None = None) -> JmJsonResp:
         daily_id = await self.get_or_fetch_daily_id(daily_id)
-        response = await self.get_jm_ajax('/ajax/user_daily_event', params={'daily_id': daily_id})
+        response = await self.get('/ajax/user_daily_event', params={'daily_id': daily_id})
         result = JmJsonResp(response)
         result.require_success()
         return result
@@ -688,7 +671,7 @@ class AsyncJmHtmlClient(AbstractAsyncJmClient):
                             user_id: str | None = None,
                             old_step: int = 1) -> JmDailyCheckinResp:
         daily_id = await self.get_or_fetch_daily_id(daily_id)
-        response = await self.post_jm_ajax(
+        response = await self.post(
             '/ajax/user_daily_sign',
             data={'daily_id': daily_id, 'oldStep': str(old_step)},
         )
@@ -729,7 +712,7 @@ class AsyncJmHtmlClient(AbstractAsyncJmClient):
             'album.comment',
             f'{aid}: [{comment}]' + (f' to ({comment_id})' if comment_id is not None else ''),
         )
-        response = await self.post_jm_ajax('/ajax/album_comment', data=data, retry_times=0)
+        response = await self.post('/ajax/album_comment', data=data, retry_times=0)
         result = JmHtmlClient._parse_ajax_comment_resp(response, '/ajax/album_comment')
         jm_log('album.comment', f'{aid}: [{comment}] ← ({result.cid})')
         return result
@@ -740,7 +723,7 @@ class AsyncJmHtmlClient(AbstractAsyncJmClient):
                                series=1,
                                with_ad_wcm=1,
                                need_total=True) -> JmAlbumCommentPage:
-        response = await self.post_jm_ajax(
+        response = await self.post(
             self.API_ALBUM_PAGINATION,
             data={
                 'video_id': JmcomicText.parse_to_jm_id(jm_id),
@@ -758,7 +741,7 @@ class AsyncJmHtmlClient(AbstractAsyncJmClient):
         return page_result
 
     async def forum_pagination(self, page=1, with_ad_wcm=1) -> JmAlbumCommentPage:
-        response = await self.post_jm_ajax(
+        response = await self.post(
             self.API_FORUM,
             data={'page': page, 'with_ad_wcm': with_ad_wcm},
         )
@@ -1215,17 +1198,16 @@ class AsyncJmApiClient(AbstractAsyncJmClient):
         return await self.toggle_favorite_album(album_id, folder_id, expected_type='remove',
                                                 rollback_when_mismatch=rollback_when_mismatch)
 
-    async def _edit_favorite_folder(self, data: dict[str, str], retry_times: int | None = None) -> JmApiResp:
+    async def _edit_favorite_folder(self, data: dict[str, str], **kwargs) -> JmApiResp:
         """
         移动端 POST /favorite_folder 统一写入口。
         默认保留多域名重试，非幂等操作（如新建收藏夹）可显式传入 retry_times=0。
         """
-        req_kwargs = {'retry_times': retry_times} if retry_times is not None else {}
         resp = await self.req_api(
             self.API_FAVORITE_FOLDER,
             get=False,
             data=data,
-            **req_kwargs,
+            **kwargs,
         )
         self.require_resp_status_ok(resp)
         return resp

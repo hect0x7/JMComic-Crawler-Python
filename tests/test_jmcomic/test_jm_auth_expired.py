@@ -295,7 +295,7 @@ class TestAuthExpiredAndEmptyData(unittest.TestCase):
         )
         JmHtmlClient.raise_if_auth_expired(bare_401_resp, '/album/123')
 
-        # 2. 通用底层入口 (get_jm_html / get_jm_ajax / post_jm_ajax) 与签到/公开接口不挂全局切面，裸 401 或空响应不误报 AuthExpiredException
+        # 2. 通用底层入口 (get_jm_html / get / post) 与签到/公开接口不挂全局切面，裸 401 或空响应不误报 AuthExpiredException
         def html_401(_m, url, **_kw):
             return SimpleNamespace(
                 status_code=401,
@@ -321,8 +321,8 @@ class TestAuthExpiredAndEmptyData(unittest.TestCase):
             hcli_401.daily_checkin(daily_id='1')
         self.assertNotIsInstance(sign_ctx.exception, AuthExpiredException)
 
-        self.assertEqual(hcli_401.get_jm_ajax('/ajax/user_daily_event').status_code, 401)
-        self.assertEqual(hcli_401.post_jm_ajax('/ajax/custom', data={'a': '1'}).status_code, 401)
+        self.assertEqual(hcli_401.get('/ajax/user_daily_event').status_code, 401)
+        self.assertEqual(hcli_401.post('/ajax/custom', data={'a': '1'}).status_code, 401)
 
         with self.assertRaises(ResponseUnexpectedException) as login_ctx:
             hcli_401.login('tester', 'bad_pwd')
@@ -581,9 +581,14 @@ class TestAuthExpiredAndEmptyData(unittest.TestCase):
             self.assertEqual(len(long_lived._session.cookies.jar), 0)
             self.assertEqual(long_lived._user_id, '9002')
 
-            # 3. 异步幂等跳过（force=False 且已登录）：不再提前构造临时客户端
-            with patch.object(async_opt, 'new_jm_async_client', side_effect=AssertionError('should not create temp client')):
-                self.assertIsNone(asyncio.run(async_opt.login_with_option_auth_async(impl='api', force=False)))
+            # 3. 异步幂等跳过（force=False 且已登录）：直接跳过网络登录，不建底层连接池，且 level_client 缓存下不泄漏临时客户端到全局 REGISTRY
+            from jmcomic.jm_option import CacheRegistry
+            async_opt.client.cache = 'level_client'
+            reg_before = len(CacheRegistry.REGISTRY)
+            self.assertEqual(len(async_login_clients), 1)
+            self.assertIsNone(asyncio.run(async_opt.login_with_option_auth_async(impl='api', force=False)))
+            self.assertEqual(len(async_login_clients), 1)
+            self.assertEqual(len(CacheRegistry.REGISTRY), reg_before)
 
     def test_session_postman_and_async_session_discard_cookies_loopback(self):
         import threading

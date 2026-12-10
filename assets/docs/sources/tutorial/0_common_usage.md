@@ -104,6 +104,7 @@ except MissingAlbumPhotoException as e:
     print(f'id={e.error_jmid}的本子不存在')
 
 except AuthExpiredException as e:
+    # 移动端 API 返回 401，或网页端调用收藏夹/评论等需登录接口发现会话失效时触发
     print(f'登录已失效，需要重新登录')
     client.login("zhangsan", "123")
     album = client.get_album_detail('427413')

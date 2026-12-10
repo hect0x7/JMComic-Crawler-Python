@@ -11,11 +11,13 @@ from PIL import Image
 
 from jmcomic import (
     AsyncJmcomicClient,
+    JmAlbumDetail,
     JmAsyncDownloader,
     JmImageClient,
     JmImageDetail,
     JmImageResp,
     JmImageTool,
+    JmOption,
     JmPhotoDetail,
 )
 
@@ -311,22 +313,89 @@ class TestMemoryImageDecode(unittest.TestCase):
             self.assertEqual(caller_src.tobytes(), src.tobytes())
             caller_src.close()
 
-            # 异步下载器 _decode_and_save 与 _save_raw(need_convert=True) 同样关闭临时 Image
-            closed_events.clear()
-            with patch.object(JmImageTool, 'open_image', side_effect=tracking_open), \
-                    patch.object(JmImageTool, 'decode_image', side_effect=tracking_decode):
-                JmAsyncDownloader._decode_and_save(
-                    raw_bytes, 220980, 450000, '00001', os.path.join(tmp, 'async_decoded.png')
-                )
-            self.assertEqual(closed_events.count('decoded'), 1)
-            self.assertEqual(closed_events.count('src'), 1)
+            # 异步下载器 _download_single_image 复用 JmImageResp.transfer_to：
+            # 1) num > 0 解密落盘关闭临时 src 与 decoded
+            # 2) decode_image=False 且跨格式转换时关闭临时 src
+            # 3) aid < scramble_id (num == 0) 且同后缀时免 PIL 直存
+            option = JmOption.default()
+            option.download.cache = False
+            dler = JmAsyncDownloader(option, decode_worker=1)
+            dler.client = _FakeAsyncImageClient(raw_bytes)
+            photo = JmPhotoDetail(
+                photo_id='450000',
+                scramble_id='220980',
+                name='ch1',
+                series_id='0',
+                sort=1,
+                tags='',
+                page_arr=['00001.png'],
+                data_original_domain='cdn.example.com',
+            )
+            album = JmAlbumDetail(
+                album_id='450000',
+                scramble_id='220980',
+                name='album',
+                episode_list=[('450000', '1', 'ch1')],
+                page_count=1,
+                pub_date='',
+                update_date='',
+                likes='0',
+                views='0',
+                comment_count=0,
+                works=[],
+                actors=[],
+                tags=[],
+                authors=['author'],
+            )
+            photo.from_album = album
+            dler.download_success_dict = {album: {photo: []}}
 
-            closed_events.clear()
-            with patch.object(JmImageTool, 'open_image', side_effect=tracking_open):
-                JmAsyncDownloader._save_raw(
-                    raw_bytes, os.path.join(tmp, 'async_converted.jpg'), need_convert=True
+            try:
+                async_dec_path = os.path.join(tmp, 'async_decoded.png')
+                img_dec = JmImageDetail(
+                    aid='450000',
+                    scramble_id='220980',
+                    img_url=url,
+                    img_file_name='00001',
+                    img_file_suffix='.png',
+                    from_photo=photo,
                 )
-            self.assertEqual(closed_events, ['src'])
+                closed_events.clear()
+                with patch.object(option, 'decide_image_filepath', return_value=async_dec_path), \
+                        patch.object(JmImageTool, 'open_image', side_effect=tracking_open), \
+                        patch.object(JmImageTool, 'decode_image', side_effect=tracking_decode):
+                    asyncio.run(dler._download_single_image(img_dec))
+                self.assertEqual(closed_events.count('decoded'), 1)
+                self.assertEqual(closed_events.count('src'), 1)
+
+                async_conv_path = os.path.join(tmp, 'async_converted.jpg')
+                closed_events.clear()
+                with patch.object(option, 'decide_image_filepath', return_value=async_conv_path), \
+                        patch.object(option, 'decide_download_image_decode', return_value=False), \
+                        patch.object(JmImageTool, 'open_image', side_effect=tracking_open):
+                    asyncio.run(dler._download_single_image(img_dec))
+                self.assertEqual(closed_events, ['src'])
+
+                old_url = 'https://cdn.example.com/media/photos/100000/00001.png'
+                img_old = JmImageDetail(
+                    aid='100000',
+                    scramble_id='220980',
+                    img_url=old_url,
+                    img_file_name='00001',
+                    img_file_suffix='.png',
+                    from_photo=photo,
+                )
+                async_raw_path = os.path.join(tmp, 'async_old_raw.png')
+                closed_events.clear()
+                with patch.object(option, 'decide_image_filepath', return_value=async_raw_path), \
+                        patch.object(option, 'decide_download_image_decode', return_value=True), \
+                        patch.object(JmImageTool, 'open_image', side_effect=tracking_open):
+                    asyncio.run(dler._download_single_image(img_old))
+                self.assertEqual(closed_events, [])
+                with open(async_raw_path, 'rb') as f:
+                    self.assertEqual(f.read(), raw_bytes)
+            finally:
+                dler.shutdown()
 
     def test_image_detail_is_gif_case_insensitive(self):
         detail = JmImageDetail(

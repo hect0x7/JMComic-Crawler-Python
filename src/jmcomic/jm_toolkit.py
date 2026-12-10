@@ -77,6 +77,12 @@ class JmcomicText:
 
     # 提取接口返回值信息
     pattern_ajax_favorite_msg = compile(r'</button>(.*?)</div>')
+    # 网页端收藏夹管理页面 toastr 提示脚本
+    pattern_html_favorite_toastr = compile(r"""<script>\s*toastr\['(success|error)'\]\("([^"]+)"\)\s*</script>""")
+    # 网页端 AJAX 写接口固定未登录提示关键字
+    HTML_AJAX_ADD_FAVORITE_AUTH_MSG = '您需要登錄到喜愛的圖片'
+    HTML_AJAX_DEL_FAVORITE_AUTH_MSG = '刪除漫畫，請登入'
+    HTML_AJAX_COMMENT_AUTH_MSG = '請登錄評論此影片'
     # 提取api接口返回值里的json，防止返回值里有无关日志导致json解析报错
     pattern_api_response_json_object = compile(r'\{[\s\S]*?}')
 
@@ -168,6 +174,32 @@ class JmcomicText:
         )
 
     parse_html_daily_id = parse_daily_id
+
+    @classmethod
+    def parse_ajax_alert_msg(cls, raw_msg) -> Any:
+        """
+        解码并剥离网页端 AJAX 返回的 Bootstrap alert HTML 外壳，提取纯文本提示。
+        若输入非字符串则原样返回。
+        """
+        if not isinstance(raw_msg, str):
+            return raw_msg
+        parsed = parse_unicode_escape_text(raw_msg)
+        return PatternTool.match_or_default(parsed, cls.pattern_ajax_favorite_msg, parsed)
+
+    @classmethod
+    def parse_html_favorite_toastr(cls, html: str) -> Tuple[Optional[str], bool]:
+        """
+        解析网页端收藏夹管理页面中的 toastr 提示脚本，返回 (error_msg, has_success)。
+        """
+        matches = cls.pattern_html_favorite_toastr.findall(html)
+        for kind, msg in matches:
+            if kind == 'error':
+                return msg, False
+        has_success = any(
+            kind == 'success' and not msg.startswith('Welcome ')
+            for kind, msg in matches
+        )
+        return None, has_success
 
     @classmethod
     def reflect_new_instance(cls, html: str, cls_field_prefix: str, clazz: type):
@@ -1117,9 +1149,9 @@ class JmApiAdaptTool:
 class JmImageTool:
 
     @classmethod
-    def _atomic_save_bytes(cls, content: bytes, filepath: str):
+    def _atomic_save(cls, filepath: str, content: Optional[bytes] = None, image: Optional[Image] = None):
         dirpath = os.path.dirname(filepath) or '.'
-        _, ext = os.path.splitext(filepath)
+        ext = get_file_suffix(filepath)
         tmp_path = None
         try:
             with tempfile.NamedTemporaryFile(
@@ -1129,31 +1161,11 @@ class JmImageTool:
                 delete=False,
             ) as tmp_file:
                 tmp_path = tmp_file.name
-                tmp_file.write(content)
-            os.replace(tmp_path, filepath)
-        except BaseException:
-            if tmp_path is not None:
-                try:
-                    os.remove(tmp_path)
-                except OSError:
-                    pass
-            raise
-
-    @classmethod
-    def _atomic_save_image(cls, image: Image, filepath: str):
-        dirpath = os.path.dirname(filepath) or '.'
-        _, ext = os.path.splitext(filepath)
-        tmp_path = None
-        try:
-            with tempfile.NamedTemporaryFile(
-                dir=dirpath,
-                prefix='.jm_tmp_',
-                suffix=ext,
-                delete=False,
-            ) as tmp_file:
-                tmp_path = tmp_file.name
-            # Windows 下必须先关闭临时文件句柄再交由 PIL 按路径写入
-            image.save(tmp_path)
+                if content is not None:
+                    tmp_file.write(content)
+            if image is not None:
+                # Windows 下必须先关闭临时文件句柄再交由 PIL 按路径写入
+                image.save(tmp_path)
             os.replace(tmp_path, filepath)
         except BaseException:
             if tmp_path is not None:
@@ -1170,10 +1182,10 @@ class JmImageTool:
         当 need_convert=False 时直接落盘，跳过 PIL 解析；
         当 need_convert=True 时经 PIL 解析并按目标后缀转换后保存，显式关闭临时 Image。
         """
-        mkdir_if_not_exists(os.path.dirname(filepath))
         if need_convert is False:
+            mkdir_if_not_exists(os.path.dirname(filepath))
             if JmModuleConfig.FLAG_ATOMIC_SAVE_IMAGE:
-                cls._atomic_save_bytes(content, filepath)
+                cls._atomic_save(filepath, content=content)
             else:
                 with open(filepath, 'wb') as f:
                     f.write(content)
@@ -1207,7 +1219,7 @@ class JmImageTool:
         """
         mkdir_if_not_exists(os.path.dirname(filepath))
         if JmModuleConfig.FLAG_ATOMIC_SAVE_IMAGE:
-            cls._atomic_save_image(image, filepath)
+            cls._atomic_save(filepath, image=image)
         else:
             image.save(filepath)
 

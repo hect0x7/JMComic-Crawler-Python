@@ -15,6 +15,7 @@ from jmcomic import (
     JmAlbumDetail,
     JmPhotoDetail,
     JmImageDetail,
+    JmImageResp,
     JmAsyncDownloader,
     JmAsyncRuntime,
     JmDownloader,
@@ -459,15 +460,15 @@ class Test_Cancellation(unittest.IsolatedAsyncioTestCase):
         downloader = object.__new__(JmAsyncDownloader)
         downloader.option = Mock()
         downloader.client = Mock()
-        downloader.client.get_jm_image = AsyncMock()
-        downloader.client.get_jm_image.return_value.content = b'image'
+        img_url = 'https://example.invalid/image.jpg'
+        img_resp = JmImageResp(SimpleNamespace(status_code=200, content=b'image', text='', url=img_url))
+        downloader.client.get_jm_image = AsyncMock(return_value=img_resp)
         downloader._image_semaphore = asyncio.Semaphore(1)
 
         async def run_inline(func, *args):
             return func(*args)
 
         downloader._run_in_decode_pool = run_inline
-        downloader._save_raw = Mock(side_effect=lambda *_args: control.cancel('save finished'))
         downloader.option.decide_image_filepath.return_value = 'image.jpg'
         downloader.option.decide_download_cache.return_value = False
         downloader.option.decide_download_image_decode.return_value = False
@@ -475,8 +476,8 @@ class Test_Cancellation(unittest.IsolatedAsyncioTestCase):
         image = Mock(spec=JmImageDetail)
         image.skip = False
         image.scramble_id = None
-        image.img_url = 'https://example.invalid/image.jpg'
-        image.download_url = 'https://example.invalid/image.jpg'
+        image.img_url = img_url
+        image.download_url = img_url
         image.index = 1
         image.from_photo = Mock()
         photo = image.from_photo
@@ -487,13 +488,14 @@ class Test_Cancellation(unittest.IsolatedAsyncioTestCase):
         downloader.begin_manifest(photo)
         downloader.before_image = AsyncMock()
 
-        with patch('jmcomic.jm_async_downloader.os.path.exists', return_value=False):
-            with jm_task_context(control=control):
-                with self.assertRaises(DownloadCancelledException):
-                    await downloader._download_single_image(image)
+        with patch.object(img_resp, 'transfer_to', side_effect=lambda *_args: control.cancel('save finished')) as transfer_mock:
+            with patch('jmcomic.jm_async_downloader.os.path.exists', return_value=False):
+                with jm_task_context(control=control):
+                    with self.assertRaises(DownloadCancelledException):
+                        await downloader._download_single_image(image)
 
         self.assertEqual(downloader.finish_manifest(photo).image_filepath_list, ['image.jpg'])
-        downloader._save_raw.assert_called_once()
+        transfer_mock.assert_called_once_with('image.jpg', None, False, img_url)
         downloader.option.call_all_plugin.assert_not_called()
 
     def test_sync_image_saved_during_cancellation_is_in_manifest(self):
