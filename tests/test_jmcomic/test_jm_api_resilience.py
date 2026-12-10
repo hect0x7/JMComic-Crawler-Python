@@ -329,6 +329,34 @@ class TestApiResilience(unittest.TestCase):
         self.assertIs(fake_resp, sync_client.raise_if_resp_should_retry(fake_resp, False, ts=1700000000, extra_ctx='ok'))
         self.assertIs(fake_resp, async_client.raise_if_resp_should_retry(fake_resp, is_image=False, ts=1700000000, extra_ctx='ok'))
 
+    def test_decide_headers_and_ts_matches_scramble_with_query_sync_and_async(self):
+        from jmcomic import JmCryptoTool, JmMagicConstants, ResponseUnexpectedException
+
+        sync_client = object.__new__(JmApiClient)
+        async_client = object.__new__(AsyncJmApiClient)
+        urls = (
+            '/chapter_view_template',
+            '/chapter_view_template/',
+            '/chapter_view_template?id=438516&mode=vertical&page=0&app_img_shunt=1&express=off',
+        )
+        for client in (sync_client, async_client):
+            for url in urls:
+                kwargs = {}
+                ts = client.decide_headers_and_ts(kwargs, url)
+                expected_token, expected_param = JmCryptoTool.token_and_tokenparam(
+                    ts, secret=JmMagicConstants.APP_TOKEN_SECRET_2
+                )
+                self.assertEqual(kwargs['headers']['token'], expected_token, url)
+                self.assertEqual(kwargs['headers']['tokenparam'], expected_param, url)
+
+        fake_non_json_resp = SimpleNamespace(
+            status_code=200,
+            url='https://api.example.com/search?search_query=/chapter_view_template',
+            text='<html>not json</html>',
+        )
+        with self.assertRaises(ResponseUnexpectedException):
+            JmApiClient.validate_api_resp_for_retry(fake_non_json_resp)
+
 
 if __name__ == '__main__':
     unittest.main()

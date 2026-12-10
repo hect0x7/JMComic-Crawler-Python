@@ -2,7 +2,7 @@
 异步下载器 —— 对齐 sync JmDownloader
 
 设计原则：
-- 继承 JmDownloader，复用回调体系（before_album/after_album 等）和 plugin 调用
+- 继承 BaseDownloader，复用回调体系（before_album/after_album 等）和 plugin 调用
 - 下载 IO（asyncio）与 CPU 解密（ThreadPoolExecutor）流水线化
 - 通过 asyncio.Semaphore 控制并发
 """
@@ -33,7 +33,7 @@ class JmAsyncDownloader(BaseDownloader):
     核心设计：
     - 下载 IO 与 CPU 解密（ThreadPoolExecutor）完全流水线化
     - 通过 asyncio.Semaphore 实现并发控制
-    - 继承 JmDownloader 的回调体系和 Plugin 调用
+    - 继承 BaseDownloader 的回调体系和 Plugin 调用
     """
 
     def __init__(self,
@@ -224,6 +224,7 @@ class JmAsyncDownloader(BaseDownloader):
         except Exception as e:
             jm_log('image.failed', f'图片下载失败: [{image.download_url}], 异常: [{e}]', e)
             self.download_failed_image.append((image, e))
+            await self.on_image_failed(image, e)
             self.raise_if_cancelled()
 
     @record_download_duration('image_started_at')
@@ -372,6 +373,15 @@ class JmAsyncDownloader(BaseDownloader):
 
         # 4. 插件回调
         await self._dispatch_plugin('after_image', image=image, downloader=self)
+
+    async def on_image_failed(self, image: JmImageDetail, error: BaseException):
+        """
+        异步单张图片下载失败时的回调钩子（默认空实现，覆写时请保持 async def）。
+
+        调用时机：在失败日志输出、且 (image, error) 已写入 self.download_failed_image 之后、
+        raise_if_cancelled() 之前触发；可在回调中调用控制器的 cancel() 及时中止后续任务。
+        """
+        pass
 
     def shutdown(self):
         """关闭解密线程池"""

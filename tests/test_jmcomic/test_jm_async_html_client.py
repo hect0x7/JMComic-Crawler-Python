@@ -499,6 +499,47 @@ class Test_Async_Html_Client(unittest.TestCase):
         self.assertIsNone(client._username)
         self.assertEqual(client['cookies'], {'AVS': 'old-avs', 'keep': '1'})
 
+    def test_html_login_non_200_includes_location_hint_without_redirect_sync_and_async(self):
+        from jmcomic import JmHtmlClient, ResponseUnexpectedException
+        from jmcomic.common import Postman
+
+        # 1. Sync: 301 带 Location 时将目标拼进异常信息，不自动重发也不改 domain_list
+        sync_client = object.__new__(JmHtmlClient)
+        sync_client.domain_list = ['mirror.example']
+        sync_client.postman = Postman({})
+        resp_301 = _FakeResponse(
+            status_code=301,
+            url='https://mirror.example/login',
+            headers={'Location': 'https://18comic.vip/login'},
+        )
+        sync_client.post = lambda *_args, **_kwargs: resp_301
+
+        with self.assertRaises(ResponseUnexpectedException) as sync_ctx:
+            JmHtmlClient.login(sync_client, 'alice', 'secret')
+        self.assertIn('状态码为301', str(sync_ctx.exception))
+        self.assertIn('https://18comic.vip/login', str(sync_ctx.exception))
+        self.assertEqual(sync_client.domain_list, ['mirror.example'])
+
+        # 2. Async: 小写 location 同样拼接提示，无 Location 时保持原错误文案，且仅发 1 次请求、不改 domain_list
+        async_client = self.new_client()
+        async_client.post = AsyncMock(return_value=_FakeResponse(
+            status_code=302,
+            url='https://example.com/login',
+            headers={'location': 'https://18comic.vip/login'},
+        ))
+        with self.assertRaises(ResponseUnexpectedException) as async_ctx:
+            self.run_async(async_client.login('alice', 'secret'))
+        self.assertIn('状态码为302', str(async_ctx.exception))
+        self.assertIn('https://18comic.vip/login', str(async_ctx.exception))
+        self.assertEqual(async_client.post.await_count, 1)
+        self.assertEqual(async_client.get_domain_list(), ['example.com'])
+
+        async_client.post = AsyncMock(return_value=_FakeResponse(status_code=401, headers={}))
+        with self.assertRaises(ResponseUnexpectedException) as no_loc_ctx:
+            self.run_async(async_client.login('alice', 'secret'))
+        self.assertIn('登录失败，状态码为401', str(no_loc_ctx.exception))
+        self.assertNotIn('重定向至', str(no_loc_ctx.exception))
+
     def test_cache_and_image_response(self):
         from jmcomic import JmAlbumDetail
         client = self.new_client()
@@ -613,6 +654,10 @@ class Test_Async_Html_Client(unittest.TestCase):
                 'favorite_folder',
                 'add_favorite_album',
                 'delete_favorite_album',
+                'create_favorite_folder',
+                'rename_favorite_folder',
+                'delete_favorite_folder',
+                'move_favorite_album',
                 'get_daily',
                 'daily_checkin',
                 'album_comment',

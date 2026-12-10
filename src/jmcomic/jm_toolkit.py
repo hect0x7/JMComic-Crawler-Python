@@ -1,4 +1,5 @@
 import os
+import tempfile
 from datetime import datetime
 from html.parser import HTMLParser
 from re import compile
@@ -1116,6 +1117,53 @@ class JmApiAdaptTool:
 class JmImageTool:
 
     @classmethod
+    def _atomic_save_bytes(cls, content: bytes, filepath: str):
+        dirpath = os.path.dirname(filepath) or '.'
+        _, ext = os.path.splitext(filepath)
+        tmp_path = None
+        try:
+            with tempfile.NamedTemporaryFile(
+                dir=dirpath,
+                prefix='.jm_tmp_',
+                suffix=ext,
+                delete=False,
+            ) as tmp_file:
+                tmp_path = tmp_file.name
+                tmp_file.write(content)
+            os.replace(tmp_path, filepath)
+        except BaseException:
+            if tmp_path is not None:
+                try:
+                    os.remove(tmp_path)
+                except OSError:
+                    pass
+            raise
+
+    @classmethod
+    def _atomic_save_image(cls, image: Image, filepath: str):
+        dirpath = os.path.dirname(filepath) or '.'
+        _, ext = os.path.splitext(filepath)
+        tmp_path = None
+        try:
+            with tempfile.NamedTemporaryFile(
+                dir=dirpath,
+                prefix='.jm_tmp_',
+                suffix=ext,
+                delete=False,
+            ) as tmp_file:
+                tmp_path = tmp_file.name
+            # Windows 下必须先关闭临时文件句柄再交由 PIL 按路径写入
+            image.save(tmp_path)
+            os.replace(tmp_path, filepath)
+        except BaseException:
+            if tmp_path is not None:
+                try:
+                    os.remove(tmp_path)
+                except OSError:
+                    pass
+            raise
+
+    @classmethod
     def save_image_bytes(cls, content: bytes, filepath: str, need_convert=True):
         """
         将图片原始字节保存到文件。
@@ -1124,8 +1172,11 @@ class JmImageTool:
         """
         mkdir_if_not_exists(os.path.dirname(filepath))
         if need_convert is False:
-            with open(filepath, 'wb') as f:
-                f.write(content)
+            if JmModuleConfig.FLAG_ATOMIC_SAVE_IMAGE:
+                cls._atomic_save_bytes(content, filepath)
+            else:
+                with open(filepath, 'wb') as f:
+                    f.write(content)
         else:
             img = cls.open_image(content)
             try:
@@ -1155,7 +1206,10 @@ class JmImageTool:
         :param filepath: 保存文件路径
         """
         mkdir_if_not_exists(os.path.dirname(filepath))
-        image.save(filepath)
+        if JmModuleConfig.FLAG_ATOMIC_SAVE_IMAGE:
+            cls._atomic_save_image(image, filepath)
+        else:
+            image.save(filepath)
 
     @classmethod
     def save_directly(cls, resp, filepath):

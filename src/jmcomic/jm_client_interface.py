@@ -227,11 +227,25 @@ class JmApiResp(JmJsonResp):
 
 
 # album-comment
-class JmAlbumCommentResp(JmJsonResp):
+class JmAlbumCommentResp(JmResp):
+    """
+    评论提交/回复响应类（网页端与移动端统一返回）。
+    """
 
-    @property
-    def is_success(self) -> bool:
-        return super().is_success and self.json()['err'] is False
+    def __init__(self, resp, cid=None, msg: str = '', raw_data: dict = None):
+        super().__init__(resp)
+        self.cid = cid
+        self.msg: str = msg
+        self.raw_data: dict = raw_data or {}
+
+    def json(self) -> Dict:
+        return self.raw_data
+
+    def model(self) -> AdvancedDict:
+        return AdvancedDict(self.raw_data)
+
+    def __repr__(self):
+        return f'<JmAlbumCommentResp cid={self.cid!r} msg={self.msg!r}>'
 
 
 class JmDailyCheckinResp(JmResp):
@@ -329,13 +343,13 @@ class JmUserClient:
                       **kwargs,
                       ) -> JmAlbumCommentResp:
         """
-        评论漫画/评论回复
+        评论漫画/评论回复（网页端与移动端统一返回 JmAlbumCommentResp）
         :param video_id: album_id/photo_id
         :param comment: 评论内容
-        :param status: 是否 "有劇透"
+        :param status: 是否 "有劇透"（网页端参数，移动端忽略）
         :param comment_id: 被回复评论的id
-        :param originator:
-        :returns: JmAcResp 对象
+        :param originator: 网页端参数，移动端忽略
+        :returns: JmAlbumCommentResp 对象
         """
         raise NotImplementedError
 
@@ -437,6 +451,40 @@ class JmUserClient:
                               ):
         """
         从收藏夹移除漫画
+        """
+        raise NotImplementedError
+
+    def create_favorite_folder(self, folder_name: str, username: str = ''):
+        """
+        新建收藏夹（网页端与移动端均支持）
+        :param folder_name: 收藏夹名称
+        :param username: 网页端用户名，已登录可省略；移动端忽略
+        """
+        raise NotImplementedError
+
+    def rename_favorite_folder(self, folder_id, folder_name: str, username: str = ''):
+        """
+        重命名收藏夹（网页端与移动端均支持）
+        :param folder_id: 收藏夹 FID
+        :param folder_name: 新的收藏夹名称
+        :param username: 网页端用户名，已登录可省略；移动端忽略
+        """
+        raise NotImplementedError
+
+    def delete_favorite_folder(self, folder_id, username: str = ''):
+        """
+        删除收藏夹（网页端与移动端均支持，要求收藏夹内无漫画）
+        :param folder_id: 收藏夹 FID
+        :param username: 网页端用户名，已登录可省略；移动端忽略
+        """
+        raise NotImplementedError
+
+    def move_favorite_album(self, album_id, folder_id, username: str = ''):
+        """
+        将已收藏的漫画移动到指定收藏夹（网页端与移动端均支持）
+        :param album_id: 本子 ID（支持数字、数字字符串或 JM 前缀）
+        :param folder_id: 目标收藏夹真实 FID（服务端不支持 '0'）
+        :param username: 网页端用户名，已登录可省略；移动端忽略
         """
         raise NotImplementedError
 
@@ -1262,6 +1310,22 @@ class AsyncJmcomicClient:
         raise NotImplementedError
 
     async def delete_favorite_album(self, album_id, folder_id='0', rollback_when_mismatch: bool = True):
+        raise NotImplementedError
+
+    async def create_favorite_folder(self, folder_name: str, username: str = ''):
+        """新建收藏夹（网页端与移动端均支持）"""
+        raise NotImplementedError
+
+    async def rename_favorite_folder(self, folder_id, folder_name: str, username: str = ''):
+        """重命名收藏夹（网页端与移动端均支持）"""
+        raise NotImplementedError
+
+    async def delete_favorite_folder(self, folder_id, username: str = ''):
+        """删除收藏夹（网页端与移动端均支持，要求收藏夹内无漫画）"""
+        raise NotImplementedError
+
+    async def move_favorite_album(self, album_id, folder_id, username: str = ''):
+        """将已收藏的漫画移动到指定收藏夹（网页端与移动端均支持，目标需为真实 FID）"""
         raise NotImplementedError
 
     async def get_daily(self,

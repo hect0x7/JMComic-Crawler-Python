@@ -315,6 +315,12 @@ class JmOption:
         return self.download.image.suffix or image.img_file_suffix
 
     def decide_image_save_dir(self, photo: JmPhotoDetail, ensure_exists=True) -> str:
+        """
+        根据 dir_rule 计算章节图片保存目录。
+
+        :param photo: 章节详情对象
+        :param ensure_exists: 为 True 时自动创建不存在的目录；为 False 时仅计算路径，不产生建目录副作用
+        """
         # 使用 self.dir_rule 决定 save_dir
         save_dir = self.dir_rule.decide_image_save_dir(
             photo.from_album,
@@ -326,9 +332,16 @@ class JmOption:
 
         return save_dir
 
-    def decide_image_filepath(self, image: JmImageDetail, consider_custom_suffix=True) -> str:
+    def decide_image_filepath(self, image: JmImageDetail, consider_custom_suffix=True, ensure_exists=True) -> str:
+        """
+        计算单张图片的保存文件路径。
+
+        :param image: 图片详情对象
+        :param consider_custom_suffix: 是否应用 download.image.suffix 自定义格式后缀
+        :param ensure_exists: 为 True 时自动创建保存目录；为 False 时仅计算路径（适合下载前缓存预检），不创建目录
+        """
         # 以此决定保存文件夹、后缀、不包含后缀的文件名
-        save_dir = self.decide_image_save_dir(image.from_photo)
+        save_dir = self.decide_image_save_dir(image.from_photo, ensure_exists=ensure_exists)
         suffix = self.decide_image_suffix(image) if consider_custom_suffix else image.img_file_suffix
         return os.path.join(save_dir, fix_windir_name(self.decide_image_filename(image)) + suffix)
 

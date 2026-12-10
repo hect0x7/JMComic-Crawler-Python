@@ -9,24 +9,33 @@
 
 ### Summary
 
-本次更新同步禁漫 APP `2.1.15` 版本号与内置 API 域名，修复自定义组合目录名导致打包与去重找不到本子目录的问题，新增同步/异步纯内存图片解码和登录失效异常，并提升多域名切换与长连接场景下的登录态稳定性。
+本次更新同步禁漫 APP `2.1.15` 版本号与内置 API 域名，修复自定义组合目录名导致打包与去重找不到本子目录的问题，新增纯内存图片解码、登录失效异常、双端收藏夹管理与移动端评论发表、单图失败回调及可选图片原子落盘，并提升多域名切换、非幂等写请求与长连接场景下的稳定性。
 
 ### Added
 
 - 新增纯内存图片解码能力（无需先落盘保存再读取，直接获取 `PIL.Image`）：同步和异步客户端均新增 `get_decoded_image` / `get_decoded_image_by_detail`，同时提供 `JmImageResp.to_decoded_image` 与 `JmImageTool.decode_image`。
 - 新增登录失效异常 `AuthExpiredException`：需要登录的接口在凭证过期时会明确抛出该异常，不再重复切换域名白白重试。
 - 支持对已创建的长驻客户端原地刷新登录态：新增 `option.sync_client_auth(client)`，且 `option.login_with_option_auth` / `login_with_option_auth_async` 新增 `client` 参数，续登后无需重建连接池。
+- 新增双端（网页端 & 移动端、同步 & 异步）收藏夹管理接口：`create_favorite_folder`、`rename_favorite_folder`、`delete_favorite_folder`、`move_favorite_album`；移动端 `add_favorite_album` 传入非 `'0'` 的 `folder_id` 时自动执行官方 APK 两步收藏并移入目标夹。
+- 新增移动端（同步 & 异步）评论发表与回复支持：`album_comment` 现已兼容移动端 `POST /comment`，并与网页端统一返回 `JmAlbumCommentResp`（显式字段 `cid`、`msg`、`raw_data` 及原始 `resp`）。
+- 新增下载失败回调钩子 `DownloadCallback.on_image_failed(image, error)`（同步 `JmDownloader` 与异步 `JmAsyncDownloader` 均支持，默认空实现）。
+- 新增可选图片原子落盘开关 `JmModuleConfig.FLAG_ATOMIC_SAVE_IMAGE = False`（开启后通过同目录临时文件 + `os.replace` 防止写入中断留下坏图），并为 `JmOption.decide_image_filepath` 增加 `ensure_exists=True` 参数支持无建目录副作用的缓存预检。
 
 ### Changed
 
 - 同步移动端 `APP_VERSION` 至 `2.1.15`，更新内置 API 域名列表（新增 `www.cdnutc.me`）。
 - 优化会话 Cookie 管理与续登行为，减少多域名切换和重新登录时的状态冲突；依赖 `curl_cffi` 最低版本调整为 `>=0.11.2`。
 - 移除内置的 `requests` / `requests-session` 请求后端（默认配置不受影响，可直接升级；旧配置若显式指定该项，将自动回退至 `curl_cffi` / `curl_cffi_session` 并给出提示）。
+- 请求层新增单次 `retry_times` 参数覆盖，非幂等写接口（`/favorite` 收藏切换及回滚、`/favorite_folder` 收藏夹变更、`/comment` 评论提交）默认关闭自动重试（`retry_times=0`），对齐官方 APK 行为避免状态翻转或重复写入。
+- 网页端 `login` 遇到非 200 且响应带 `Location` 重定向头时，在异常信息中附带跳转目标与切换域名/客户端提示（保持原语不修改 `domain_list`）。
+- 统一双端 `add_favorite_album` / `delete_favorite_album` / `move_favorite_album` / `album_comment` 对 `JM` 前缀本子 ID 的解析支持。
 
 ### Fixed
 
 - 修复自定义本子目录名使用 `{}` 组合写法（如 `[JM{Aalbum_id}]{Atitle}`、`{Aid}-{Atitle}`）时，ZIP 打包、下载清单和去重插件无法正确识别本子根目录的问题。
 - 修复未登录调用签到等接口返回空数据时误报 `TypeError` 的问题，改为抛出明确的响应异常。
+- 修复同步与异步 `decide_headers_and_ts` 及 `validate_api_resp_for_retry` 对带查询参数的 `/chapter_view_template` 路径匹配不一致问题。
+- 修复测试辅助类 `JustDownloadSpecificCountImage` 重复叠加 `@catch_exception` 导致失败记录与回调触发两次的问题。
 
 ## [2.7.14] - 2026-12-05
 

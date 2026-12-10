@@ -613,3 +613,87 @@ class Test_Cancellation(unittest.IsolatedAsyncioTestCase):
                 await task
 
         downloader.client.check_photo.assert_not_awaited()
+
+    def test_sync_downloader_on_image_failed_callback(self):
+        recorded = []
+
+        class HookDownloader(JmDownloader):
+            def on_image_failed(self, image, error):
+                recorded.append((image, error, len(self.download_failed_image)))
+
+        downloader = object.__new__(HookDownloader)
+        downloader.download_failed_image = []
+        downloader.option = Mock()
+        downloader.option.decide_image_filepath.side_effect = RuntimeError('sync boom')
+
+        image = SimpleNamespace(
+            is_image=lambda: True,
+            is_photo=lambda: False,
+            download_url='https://example.invalid/00001.webp',
+        )
+        with self.assertRaisesRegex(RuntimeError, 'sync boom'):
+            downloader.download_by_image_detail(image)
+
+        self.assertEqual(len(downloader.download_failed_image), 1)
+        self.assertEqual(len(recorded), 1)
+        self.assertIs(recorded[0][0], image)
+        self.assertIsInstance(recorded[0][1], RuntimeError)
+        self.assertEqual(recorded[0][2], 1)
+
+        # JustDownloadSpecificCountImage 不再重复触发 @catch_exception 与 on_image_failed
+        from jmcomic.jm_downloader import JustDownloadSpecificCountImage
+
+        count_hits = []
+
+        class HookCountDownloader(JustDownloadSpecificCountImage):
+            def on_image_failed(self, img, err):
+                count_hits.append((img, err))
+
+        old_count = JustDownloadSpecificCountImage.count
+        try:
+            JustDownloadSpecificCountImage.count = 1
+            count_dl = object.__new__(HookCountDownloader)
+            count_dl.download_failed_image = []
+            count_dl.option = Mock()
+            count_dl.option.decide_image_filepath.side_effect = ['ok.webp', RuntimeError('inner boom')]
+            with self.assertRaisesRegex(RuntimeError, 'inner boom'):
+                count_dl.download_by_image_detail(image)
+            self.assertEqual(len(count_dl.download_failed_image), 1)
+            self.assertEqual(len(count_hits), 1)
+        finally:
+            JustDownloadSpecificCountImage.count = old_count
+
+    async def test_async_downloader_on_image_failed_callback_and_cancel(self):
+        recorded = []
+        control = DownloadControl()
+
+        class HookAsyncDownloader(JmAsyncDownloader):
+            async def on_image_failed(self, image, error):
+                recorded.append((image, error, len(self.download_failed_image)))
+                control.cancel('stop on first failed image')
+
+        downloader = object.__new__(HookAsyncDownloader)
+        downloader.download_failed_image = []
+
+        async def fail_download(_image):
+            raise RuntimeError('async boom')
+
+        downloader._download_single_image = fail_download
+        image = SimpleNamespace(download_url='https://example.invalid/00002.webp')
+
+        with jm_task_context(control=control):
+            with self.assertRaisesRegex(DownloadCancelledException, 'stop on first failed image'):
+                await downloader._safe_download_image(image)
+
+        self.assertEqual(len(downloader.download_failed_image), 1)
+        self.assertEqual(len(recorded), 1)
+        self.assertIs(recorded[0][0], image)
+        self.assertIsInstance(recorded[0][1], RuntimeError)
+        self.assertEqual(recorded[0][2], 1)
+
+        # 未重写 on_image_failed 时默认空实现可直接 await 不报错
+        base_downloader = object.__new__(JmAsyncDownloader)
+        base_downloader.download_failed_image = []
+        base_downloader._download_single_image = fail_download
+        await base_downloader._safe_download_image(image)
+        self.assertEqual(len(base_downloader.download_failed_image), 1)

@@ -206,9 +206,19 @@ async def main():
             for folder_id, folder_name in page.iter_folder_id_name():
                 print(f'收藏夹id: {folder_id}, 名称: {folder_name}')
 
-        # 异步添加或取消收藏
-        await cl.add_favorite_album('438696')
+        # 异步添加、移动或取消收藏，以及管理收藏夹（网页端与移动端均支持）
+        await cl.create_favorite_folder('想看的本子')
+        page = await cl.favorite_folder(page=1)
+        fid = next(fid for fid, name in page.iter_folder_id_name() if name == '想看的本子')
+        await cl.rename_favorite_folder(fid, '待下载')
+        await cl.add_favorite_album('438696', folder_id=fid)
+        await cl.move_favorite_album('438696', fid)
         await cl.delete_favorite_album('438696')
+        await cl.delete_favorite_folder(fid)
+
+        # 异步发表评论与回复（网页端与移动端统一返回 JmAlbumCommentResp）
+        cmt = await cl.album_comment('438696', '不错')
+        print(cmt.cid, cmt.msg)
 
 asyncio.run(main())
 ```

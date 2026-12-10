@@ -282,6 +282,7 @@ class TestAuthExpiredAndEmptyData(unittest.TestCase):
                 url=url,
                 text='Unauthorized',
                 content=b'Unauthorized',
+                headers={},
             )
 
         hcli_401 = JmHtmlClient(
@@ -346,6 +347,7 @@ class TestAuthExpiredAndEmptyData(unittest.TestCase):
                 url=url,
                 text='Unauthorized',
                 content=b'Unauthorized',
+                headers={},
             )
 
         ahcli_401 = AsyncJmHtmlClient(

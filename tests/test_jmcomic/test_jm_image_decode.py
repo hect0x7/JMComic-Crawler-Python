@@ -412,6 +412,81 @@ class TestMemoryImageDecode(unittest.TestCase):
             with open(save_path, 'rb') as f:
                 self.assertEqual(f.read(), jpg_bytes)
 
+    def test_atomic_save_image_flag_and_error_cleanup(self):
+        from pathlib import Path
+        from jmcomic import JmModuleConfig
+
+        self.assertFalse(JmModuleConfig.FLAG_ATOMIC_SAVE_IMAGE)
+        src = _make_striped_image(12, 16)
+        png_bytes = _image_to_bytes(src, 'PNG')
+
+        old_flag = JmModuleConfig.FLAG_ATOMIC_SAVE_IMAGE
+        try:
+            JmModuleConfig.FLAG_ATOMIC_SAVE_IMAGE = True
+            with tempfile.TemporaryDirectory() as tmp:
+                # 1. 原始字节原子落盘（含 Path 支持）且无残留 .jm_tmp_*
+                raw_path = Path(tmp) / 'atomic_raw.png'
+                JmImageTool.save_image_bytes(png_bytes, raw_path, need_convert=False)
+                self.assertEqual(raw_path.read_bytes(), png_bytes)
+                self.assertEqual(os.listdir(tmp), ['atomic_raw.png'])
+
+                # 2. PIL 格式转换原子落盘（保留后缀推断 JPEG 格式）
+                jpg_path = os.path.join(tmp, 'atomic_conv.jpg')
+                JmImageTool.save_image_bytes(png_bytes, jpg_path, need_convert=True)
+                with Image.open(jpg_path) as img:
+                    self.assertEqual(img.format, 'JPEG')
+                    self.assertEqual(img.size, (12, 16))
+                self.assertEqual(sorted(os.listdir(tmp)), ['atomic_conv.jpg', 'atomic_raw.png'])
+
+                # 3. 写入中断/异常时，不损坏既有目标文件且自动清理临时文件
+                with patch('jmcomic.jm_toolkit.os.replace', side_effect=OSError('disk full')):
+                    with self.assertRaisesRegex(OSError, 'disk full'):
+                        JmImageTool.save_image_bytes(b'corrupted', raw_path, need_convert=False)
+                self.assertEqual(raw_path.read_bytes(), png_bytes)
+                self.assertFalse(any(name.startswith('.jm_tmp_') for name in os.listdir(tmp)))
+
+                with patch.object(src, 'save', side_effect=RuntimeError('encode fail')):
+                    with self.assertRaisesRegex(RuntimeError, 'encode fail'):
+                        JmImageTool.save_image(src, jpg_path)
+                self.assertFalse(any(name.startswith('.jm_tmp_') for name in os.listdir(tmp)))
+        finally:
+            JmModuleConfig.FLAG_ATOMIC_SAVE_IMAGE = old_flag
+
+    def test_decide_image_filepath_ensure_exists_false_does_not_mkdir(self):
+        from jmcomic import JmAlbumDetail, JmOption
+
+        with tempfile.TemporaryDirectory() as tmp:
+            option = JmOption.construct({
+                'dir_rule': {
+                    'rule': 'Bd_Pid',
+                    'base_dir': tmp,
+                }
+            })
+            album = object.__new__(JmAlbumDetail)
+            album.album_id = '100'
+            album.name = 'demo'
+            photo = JmPhotoDetail(
+                photo_id='450000',
+                scramble_id='220980',
+                name='ep1',
+                series_id='0',
+                sort=1,
+                tags='',
+                page_arr=['00001.webp'],
+                data_original_domain='cdn.example.com',
+                from_album=album,
+            )
+            image = photo[0]
+
+            expected_dir = os.path.join(tmp, '450000')
+            filepath = option.decide_image_filepath(image, ensure_exists=False)
+            self.assertEqual(os.path.normpath(filepath), os.path.normpath(os.path.join(expected_dir, '00001.webp')))
+            self.assertFalse(os.path.exists(expected_dir))
+
+            filepath_default = option.decide_image_filepath(image)
+            self.assertEqual(filepath_default, filepath)
+            self.assertTrue(os.path.isdir(expected_dir))
+
 
 if __name__ == '__main__':
     unittest.main()
