@@ -1149,7 +1149,7 @@ class JmApiAdaptTool:
 class JmImageTool:
 
     @classmethod
-    def _atomic_save(cls, filepath: str, content: Optional[bytes] = None, image: Optional[Image] = None):
+    def _atomic_save(cls, filepath: str, content: Optional[bytes] = None, image: Optional[Image.Image] = None):
         dirpath = os.path.dirname(filepath) or '.'
         ext = get_file_suffix(filepath)
         tmp_path = None
@@ -1210,7 +1210,7 @@ class JmImageTool:
         return cls.save_image_bytes(resp.content, filepath, need_convert)
 
     @classmethod
-    def save_image(cls, image: Image, filepath: str):
+    def save_image(cls, image: Image.Image, filepath: str):
         """
         保存图片
 
@@ -1230,8 +1230,8 @@ class JmImageTool:
     @classmethod
     def decode_image(cls,
                      num: int,
-                     img_src: Image,
-                     ) -> Image:
+                     img_src: Image.Image,
+                     ) -> Image.Image:
         """
         在内存中解密图片并返回 PIL.Image 对象（不落盘）。
         :param num: 分割数，可以用 cls.get_num / cls.get_num_by_url 计算；为 0 时直接返回原图
@@ -1272,7 +1272,7 @@ class JmImageTool:
     @classmethod
     def decode_and_save(cls,
                         num: int,
-                        img_src: Image,
+                        img_src: Image.Image,
                         decoded_save_path: str
                         ) -> None:
         """
