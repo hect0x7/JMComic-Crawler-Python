@@ -23,14 +23,15 @@ def _encrypt_api_data(payload: dict, ts: int) -> str:
     return base64.b64encode(AES.new(key, AES.MODE_ECB).encrypt(raw)).decode('ascii')
 
 
-def _fake_http_resp(url: str, payload: dict, ts: int, status_code: int = 200):
+def _fake_http_resp(url: str, payload: dict, ts: int, status_code: int = 200, redirect_count: int = 0):
     body = json.dumps({'code': 200, 'data': _encrypt_api_data(payload, ts)})
     return SimpleNamespace(
         url=url,
         status_code=status_code,
+        redirect_count=redirect_count,
         text=body,
         content=body.encode('utf-8'),
-        request=SimpleNamespace(url=url),
+        cookies={},
         json=lambda: json.loads(body),
     )
 
@@ -126,7 +127,7 @@ class TestApiResilience(unittest.TestCase):
             client._retry_times = 1
             client._domain_fail_count = {}
             client._image_domain_fail_count = {}
-            client._meta_data = {}
+            client.meta_data = {}
             client._cache = None
 
             async def noop_setup():
@@ -244,7 +245,7 @@ class TestApiResilience(unittest.TestCase):
         client._retry_times = 2
         client._domain_fail_count = {}
         client._image_domain_fail_count = {}
-        client._meta_data = {}
+        client.meta_data = {}
         client._cache = None
 
         async def noop_setup():
@@ -274,7 +275,7 @@ class TestApiResilience(unittest.TestCase):
                 return dv
 
             def get(self, url, **kwargs):
-                return SimpleNamespace(url=url, status_code=200, text='<html>ok</html>', content=b'<html>ok</html>')
+                return SimpleNamespace(url=url, status_code=200, redirect_count=0, text='<html>ok</html>', content=b'<html>ok</html>', cookies={})
 
         sync_client = object.__new__(CustomHtmlClient)
         sync_client.postman = FakePostman()
@@ -295,7 +296,7 @@ class TestApiResilience(unittest.TestCase):
 
         class FakeSession:
             async def get(self, url, **kwargs):
-                return SimpleNamespace(url=url, status_code=200, text='<html>ok</html>', content=b'<html>ok</html>')
+                return SimpleNamespace(url=url, status_code=200, redirect_count=0, text='<html>ok</html>', content=b'<html>ok</html>', cookies={})
 
         async_client = object.__new__(CustomAsyncHtmlClient)
         async_client._session = FakeSession()
@@ -327,6 +328,34 @@ class TestApiResilience(unittest.TestCase):
 
         self.assertIs(fake_resp, sync_client.raise_if_resp_should_retry(fake_resp, False, ts=1700000000, extra_ctx='ok'))
         self.assertIs(fake_resp, async_client.raise_if_resp_should_retry(fake_resp, is_image=False, ts=1700000000, extra_ctx='ok'))
+
+    def test_decide_headers_and_ts_matches_scramble_with_query_sync_and_async(self):
+        from jmcomic import JmCryptoTool, JmMagicConstants, ResponseUnexpectedException
+
+        sync_client = object.__new__(JmApiClient)
+        async_client = object.__new__(AsyncJmApiClient)
+        urls = (
+            '/chapter_view_template',
+            '/chapter_view_template/',
+            '/chapter_view_template?id=438516&mode=vertical&page=0&app_img_shunt=1&express=off',
+        )
+        for client in (sync_client, async_client):
+            for url in urls:
+                kwargs = {}
+                ts = client.decide_headers_and_ts(kwargs, url)
+                expected_token, expected_param = JmCryptoTool.token_and_tokenparam(
+                    ts, secret=JmMagicConstants.APP_TOKEN_SECRET_2
+                )
+                self.assertEqual(kwargs['headers']['token'], expected_token, url)
+                self.assertEqual(kwargs['headers']['tokenparam'], expected_param, url)
+
+        fake_non_json_resp = SimpleNamespace(
+            status_code=200,
+            url='https://api.example.com/search?search_query=/chapter_view_template',
+            text='<html>not json</html>',
+        )
+        with self.assertRaises(ResponseUnexpectedException):
+            JmApiClient.validate_api_resp_for_retry(fake_non_json_resp)
 
 
 if __name__ == '__main__':

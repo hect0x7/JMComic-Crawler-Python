@@ -206,8 +206,12 @@ class Test_Async_Custom(JmAsyncTestConfigurable):
             loop.run_until_complete(first.setup())
             loop.run_until_complete(second.setup())
 
-            self.assertEqual(first._session.cookies.get('custom'), 'cookie')
-            self.assertEqual(second._session.cookies.get('cached'), 'cookie')
+            self.assertTrue(first._session.discard_cookies)
+            self.assertTrue(second._session.discard_cookies)
+            self.assertEqual(len(first._session.cookies.jar), 0)
+            self.assertEqual(len(second._session.cookies.jar), 0)
+            self.assertEqual(first['cookies'].get('custom'), 'cookie')
+            self.assertEqual(second['cookies'].get('cached'), 'cookie')
         finally:
             if first is not None:
                 loop.run_until_complete(first.close())

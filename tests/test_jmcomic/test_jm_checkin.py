@@ -16,13 +16,34 @@ from jmcomic import (
 from jmcomic.jm_exception import JmcomicException
 
 
+def _make_html_resp(text: str = '',
+                    status_code: int = 200,
+                    url: str = 'https://html.example.com/',
+                    payload=None,
+                    redirect_count: int = 0):
+    return SimpleNamespace(
+        status_code=status_code,
+        url=url,
+        redirect_count=redirect_count,
+        text=text,
+        content=text.encode('utf-8'),
+        cookies={},
+        json=(lambda: payload) if payload is not None else Mock(side_effect=ValueError('non-json')),
+    )
+
+
 class _CheckinApiResp(JmApiResp):
     """保留真实响应继承链，仅替换与本测试无关的解密数据。"""
 
     def __init__(self, res_data):
         super().__init__(
-            SimpleNamespace(status_code=200, content=b'{"code": 200, "data": "1"}', text='{"code": 200, "data": "1"}'),
-            '0')
+            _make_html_resp(
+                text='{"code": 200, "data": "1"}',
+                url='https://api.example.com/daily',
+                payload={'code': 200, 'data': '1'},
+            ),
+            '0',
+        )
         self._data = res_data
 
     @property
@@ -34,12 +55,16 @@ class Test_CheckIn(unittest.TestCase):
 
     def test_html_client_get_daily(self):
         client = object.__new__(JmHtmlClient)
-        client.get_jm_html = Mock(return_value=SimpleNamespace(
-            text='<div id="bouns-popup" data-dailyid="99">'
+        client.get_jm_html = Mock(return_value=_make_html_resp(
+            text='<div id="bouns-popup" data-dailyid="99">',
+            url='https://html.example.com/',
         ))
         text = '{"dateArray": [5], "oldStep": 1}'
-        mock_raw_resp = Mock(status_code=200, text=text, content=text.encode('utf-8'))
-        mock_raw_resp.json = Mock(return_value={"dateArray": [5], "oldStep": 1})
+        mock_raw_resp = _make_html_resp(
+            text=text,
+            url='https://html.example.com/ajax/user_daily_event',
+            payload={"dateArray": [5], "oldStep": 1},
+        )
         client.get = Mock(return_value=mock_raw_resp)
 
         resp = JmHtmlClient.get_daily(client)
@@ -54,8 +79,11 @@ class Test_CheckIn(unittest.TestCase):
     def test_html_client_daily_checkin_success(self):
         client = object.__new__(JmHtmlClient)
         text = '{"status": 1, "msg": "打卡成功！獲得經驗: 50 金幣: 50"}'
-        mock_raw_resp = Mock(status_code=200, text=text, content=text.encode('utf-8'))
-        mock_raw_resp.json = Mock(return_value={"status": 1, "msg": "打卡成功！獲得經驗: 50 金幣: 50"})
+        mock_raw_resp = _make_html_resp(
+            text=text,
+            url='https://html.example.com/ajax/user_daily_sign',
+            payload={"status": 1, "msg": "打卡成功！獲得經驗: 50 金幣: 50"},
+        )
         client.post = Mock(return_value=mock_raw_resp)
 
         resp = JmHtmlClient.daily_checkin(client, daily_id='72', old_step=2)
@@ -76,8 +104,11 @@ class Test_CheckIn(unittest.TestCase):
             with self.subTest(payload=payload):
                 client = object.__new__(JmHtmlClient)
                 text = str(payload)
-                mock_raw_resp = Mock(status_code=200, text=text, content=text.encode('utf-8'))
-                mock_raw_resp.json = Mock(return_value=payload)
+                mock_raw_resp = _make_html_resp(
+                    text=text,
+                    url='https://html.example.com/ajax/user_daily_sign',
+                    payload=payload,
+                )
                 client.post = Mock(return_value=mock_raw_resp)
 
                 resp = JmHtmlClient.daily_checkin(client, daily_id='72')
@@ -88,8 +119,11 @@ class Test_CheckIn(unittest.TestCase):
     def test_html_client_daily_checkin_other_status_raises(self):
         client = object.__new__(JmHtmlClient)
         text = '{"status": 0, "msg": "请先登录"}'
-        mock_raw_resp = Mock(status_code=200, text=text, content=text.encode('utf-8'))
-        mock_raw_resp.json = Mock(return_value={"status": 0, "msg": "请先登录"})
+        mock_raw_resp = _make_html_resp(
+            text=text,
+            url='https://html.example.com/ajax/user_daily_sign',
+            payload={"status": 0, "msg": "请先登录"},
+        )
         client.post = Mock(return_value=mock_raw_resp)
         client.raise_request_error = Mock(side_effect=JmcomicException('请先登录', {}))
 
@@ -98,7 +132,11 @@ class Test_CheckIn(unittest.TestCase):
 
     def test_html_client_daily_checkin_http_error_raises(self):
         client = object.__new__(JmHtmlClient)
-        mock_raw_resp = Mock(status_code=500, text='Server Error', content=b'Server Error')
+        mock_raw_resp = _make_html_resp(
+            text='Server Error',
+            status_code=500,
+            url='https://html.example.com/ajax/user_daily_sign',
+        )
         client.post = Mock(return_value=mock_raw_resp)
         client.raise_request_error = Mock(side_effect=JmcomicException('HTTP 500', {}))
 
@@ -107,12 +145,16 @@ class Test_CheckIn(unittest.TestCase):
 
     def test_html_client_daily_checkin_auto_fetch_daily_id(self):
         client = object.__new__(JmHtmlClient)
-        client.get_jm_html = Mock(return_value=SimpleNamespace(
-            text='<div id="bouns-popup" data-dailyid="88">'
+        client.get_jm_html = Mock(return_value=_make_html_resp(
+            text='<div id="bouns-popup" data-dailyid="88">',
+            url='https://html.example.com/',
         ))
         text = '{"status": 1, "msg": "打卡成功"}'
-        mock_raw_resp = Mock(status_code=200, text=text, content=text.encode('utf-8'))
-        mock_raw_resp.json = Mock(return_value={"status": 1, "msg": "打卡成功"})
+        mock_raw_resp = _make_html_resp(
+            text=text,
+            url='https://html.example.com/ajax/user_daily_sign',
+            payload={"status": 1, "msg": "打卡成功"},
+        )
         client.post = Mock(return_value=mock_raw_resp)
 
         resp = JmHtmlClient.daily_checkin(client)
@@ -126,7 +168,10 @@ class Test_CheckIn(unittest.TestCase):
 
     def test_html_client_daily_checkin_missing_daily_id_raises(self):
         client = object.__new__(JmHtmlClient)
-        client.get_jm_html = Mock(return_value=SimpleNamespace(text='<html>no daily id</html>'))
+        client.get_jm_html = Mock(return_value=_make_html_resp(
+            text='<html>no daily id</html>',
+            url='https://html.example.com/',
+        ))
         with self.assertRaises(JmcomicException):
             JmHtmlClient.daily_checkin(client)
 
@@ -139,8 +184,9 @@ class Test_CheckIn(unittest.TestCase):
 
 
     def test_api_login_records_user_id(self):
+        from jmcomic.common import Postman
         client = object.__new__(JmApiClient)
-        client.postman = {}
+        client.postman = Postman({})
         resp_obj = SimpleNamespace(
             resp=SimpleNamespace(cookies={'session': '1'}),
             res_data={'uid': 123456, 's': 'token_s'},
@@ -151,6 +197,7 @@ class Test_CheckIn(unittest.TestCase):
         self.assertIs(resp, resp_obj)
         self.assertEqual(client._user_id, '123456')
         self.assertEqual(client._username, 'user_a')
+        self.assertEqual(client['cookies']['AVS'], 'token_s')
 
     def test_api_get_daily_without_user_id_raises(self):
         client = object.__new__(JmApiClient)
@@ -255,6 +302,7 @@ class Test_CheckIn(unittest.TestCase):
     def test_async_api_login_records_user_id(self):
         client = object.__new__(AsyncJmApiClient)
         client.meta_data = {}
+        client._has_setup = True
         client._session = SimpleNamespace(cookies={})
         resp_obj = SimpleNamespace(
             resp=SimpleNamespace(cookies={'session': '1'}),

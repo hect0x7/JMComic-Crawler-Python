@@ -112,20 +112,46 @@ async def main():
 asyncio.run(main())
 ```
 
+### 异步纯内存解码图片
+
+如果希望直接拿到解密后的 `PIL.Image` 对象而不写入磁盘（例如在线阅读或图片代理服务），可以调用 `get_decoded_image_by_detail` 或 `get_decoded_image`：
+
+```python
+import asyncio
+from jmcomic import JmOption
+
+async def main():
+    async with JmOption.default().new_jm_async_client() as cl:
+        photo = await cl.get_photo_detail('422866', False)
+        image = photo[0]
+        # 返回解密后的 PIL.Image（自动跳过 .gif 与免解密图）
+        img = await cl.get_decoded_image_by_detail(image)
+        print(img.size, img.mode)
+        img.close()
+
+asyncio.run(main())
+```
+
 ## 4. 异步异常处理示例
 
 异步调用的异常机制与同步完全一致，同样可以通过捕获 `JmcomicException` 及各类派生异常进行处理：
 
 ```python
 import asyncio
-from jmcomic import JmOption, MissingAlbumPhotoException, JsonResolveFailException, RequestRetryAllFailException, JmcomicException
+from jmcomic import JmOption, MissingAlbumPhotoException, AuthExpiredException, JsonResolveFailException, RequestRetryAllFailException, JmcomicException
 
 async def main():
-    async with JmOption.default().new_jm_async_client() as cl:
+    option = JmOption.default()
+    async with option.new_jm_async_client() as cl:
         try:
             album = await cl.get_album_detail('99999999')
         except MissingAlbumPhotoException as e:
             print(f'id={e.error_jmid}的本子不存在')
+        except AuthExpiredException:
+            # 移动端 API 返回 401，或网页端调用收藏夹/评论等需登录接口发现会话失效时触发
+            print('登录已失效，需要重新登录')
+            # 配置了 option.auth 账号密码时，可直接原地刷新当前长驻客户端
+            # await option.login_with_option_auth_async(force=True, client=cl)
         except JsonResolveFailException as e:
             print(f'解析json失败: {e.resp.status_code}')
         except RequestRetryAllFailException:
@@ -169,7 +195,6 @@ from jmcomic import JmOption
 async def main():
     async with JmOption.default().new_jm_async_client() as cl:
         # 局部登录：仅当前 cl 生效
-        # 若需 option 全局登录，可在创建 client 前调用 await option.login_with_option_auth_async()
         await cl.login('你的用户名', '你的密码')
 
         # 使用 async for 遍历整个收藏夹的所有页
@@ -182,9 +207,19 @@ async def main():
             for folder_id, folder_name in page.iter_folder_id_name():
                 print(f'收藏夹id: {folder_id}, 名称: {folder_name}')
 
-        # 异步添加或取消收藏
-        await cl.add_favorite_album('438696')
+        # 异步添加、移动或取消收藏，以及管理收藏夹（网页端与移动端均支持）
+        await cl.create_favorite_folder('想看的本子')
+        page = await cl.favorite_folder(page=1)
+        fid = next(fid for fid, name in page.iter_folder_id_name() if name == '想看的本子')
+        await cl.rename_favorite_folder(fid, '待下载')
+        await cl.add_favorite_album('438696', folder_id=fid)
+        await cl.move_favorite_album('438696', fid)
         await cl.delete_favorite_album('438696')
+        await cl.delete_favorite_folder(fid)
+
+        # 异步发表评论与回复（网页端与移动端统一返回 JmAlbumCommentResp）
+        cmt = await cl.album_comment('438696', '不错')
+        print(cmt.cid, cmt.msg)
 
 asyncio.run(main())
 ```
@@ -333,11 +368,12 @@ current_task = None
 # 按钮 1：点击【开始下载】
 def on_btn_download_click(album_id: str) -> asyncio.Task:
     global current_control, current_task
-    current_control = DownloadControl()
+    control = DownloadControl()
+    current_control = control
 
     async def _run():
         try:
-            with jm_task_context(control=current_control):
+            with jm_task_context(control=control):
                 await download_album_async(album_id)
         except DownloadCancelledException as e:
             print(f'[UI 提示] 下载已取消: {e.reason}')

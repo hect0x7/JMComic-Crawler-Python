@@ -98,6 +98,7 @@ def catch_exception(func):
                 detail: JmImageDetail
                 jm_log('image.failed', f'图片下载失败: [{detail.download_url}], 异常: [{e}]', e)
                 self.download_failed_image.append((detail, e))
+                self.on_image_failed(detail, e)
 
             elif detail.is_photo():
                 detail: JmPhotoDetail
@@ -150,6 +151,15 @@ class DownloadCallback:
         jm_log('image.after',
                f'图片下载完成: {image.tag}, [{image.img_url}] → [{img_save_path}]')
 
+    def on_image_failed(self, image: JmImageDetail, error: BaseException):
+        """
+        单张图片下载失败时的回调钩子（默认空实现）。
+
+        调用时机：在失败日志输出、且 (image, error) 已写入 self.download_failed_image 之后触发。
+        子类可覆写此方法做实时进度统计、失败告警或按阈值取消下载。
+        """
+        pass
+
 
 class BaseDownloader(DownloadCallback):
     """
@@ -176,7 +186,7 @@ class BaseDownloader(DownloadCallback):
         该方法可用于过滤本子/章节，默认不会做过滤。
         例如:
         只想下载 本子的最新一章，返回 [album[-1]]
-        只想下载 章节的前10张图片，返回 [photo[:10]]
+        只想下载 章节的前10张图片，返回 photo[:10]
 
         :param detail: 可能是本子或者章节，需要自行使用 isinstance / detail.is_xxx 判断
         :returns: 只想要下载的 本子的章节 或 章节的图片
@@ -692,7 +702,6 @@ class JustDownloadSpecificCountImage(JmDownloader):
     count_lock = Lock()
     count = 0
 
-    @catch_exception
     def download_by_image_detail(self, image: JmImageDetail):
         # ensure make dir
         self.option.decide_image_filepath(image)

@@ -75,6 +75,11 @@ def fetch(photo: JmPhotoDetail):
     random_image_domain = JmModuleConfig.DOMAIN_IMAGE_LIST[0]
     client.download_image(f'https://{random_image_domain}/media/albums/416130.jpg', './a.jpg')
 
+    # 如果不想落盘，也可以直接在内存中拿到解密后的 PIL.Image 对象（适合在线阅读/图片代理/二次转码）
+    img = client.get_decoded_image_by_detail(image)
+    # 或按 URL + scramble_id 直接获取内存解码图：
+    # img = client.get_decoded_image(image.download_url, int(image.scramble_id))
+
 
 # 多线程发起请求
 multi_thread_launcher(
@@ -98,9 +103,15 @@ try:
 except MissingAlbumPhotoException as e:
     print(f'id={e.error_jmid}的本子不存在')
 
+except AuthExpiredException as e:
+    # 移动端 API 返回 401，或网页端调用收藏夹/评论等需登录接口发现会话失效时触发
+    print(f'登录已失效，需要重新登录')
+    client.login("zhangsan", "123")
+    album = client.get_album_detail('427413')
+
 except JsonResolveFailException as e:
     print(f'解析json失败')
-    # 响应对象
+    # 从e里取出响应对象
     resp = e.resp
     print(f'resp.text: {resp.text}, resp.status_code: {resp.status_code}')
 
@@ -236,6 +247,20 @@ for page in client.forum_pagination_gen(page=1):
         print(f'本子 {comment.album_id} | {comment}')
 ```
 
+### 发表评论与回复
+
+登录后可以通过 `album_comment` 发表本子评论或回复指定评论（网页端 `JmHtmlClient` 与移动端 `JmApiClient` 均支持，统一返回 `JmAlbumCommentResp`）：
+
+```python
+# 发表主评论（需要先登录）
+resp = client.album_comment('438696', '不错')
+print(resp.cid, resp.msg)
+
+# 回复指定评论（传入被回复评论的 comment_id）
+reply_resp = client.album_comment('438696', '赞同', comment_id=resp.cid)
+print(reply_resp.cid, reply_resp.msg)
+```
+
 ## 登录
 
 登录可以下载某些特定本子，以及访问收藏夹、签到、查看本子的收藏与点赞状态。
@@ -351,14 +376,40 @@ page = client.favorite_folder(page=1,
 
 ### 添加与取消收藏
 
-支持直接通过本子 ID 添加或取消收藏：
+支持直接通过本子 ID（数字、数字字符串或 `JM` 前缀）添加或取消收藏：
 
 ```python
-# 把本子加入收藏
+# 把本子加入默认收藏
 client.add_favorite_album('438696')
+
+# 把本子直接加入指定收藏夹（传入真实收藏夹 FID）
+client.add_favorite_album('438696', folder_id='你的收藏夹FID')
 
 # 从收藏夹移除本子
 client.delete_favorite_album('438696')
+```
+
+### 收藏夹管理（新建 / 改名 / 移动 / 删除）
+
+网页端与移动端客户端均支持完整的收藏夹管理操作（需先登录；网页端若复用 cookies 未调 `login()`，可额外传入 `username`）：
+
+```python
+# 1. 新建收藏夹（创建接口不返回 FID，可随后查 favorite_folder 获取）
+client.create_favorite_folder('想看的本子')
+
+# 查询刚刚创建的收藏夹 FID
+page = client.favorite_folder(page=1)
+fid = next(fid for fid, name in page.iter_folder_id_name() if name == '想看的本子')
+
+# 2. 重命名收藏夹
+client.rename_favorite_folder(fid, '待下载')
+
+# 3. 将已收藏的本子移动到指定收藏夹（目标必须是真实 FID，服务端不接受 '0'）
+client.move_favorite_album('438696', fid)
+
+# 4. 删除空收藏夹（服务端要求收藏夹内无漫画，需先移出或取消收藏夹内本子）
+client.delete_favorite_album('438696')
+client.delete_favorite_folder(fid)
 ```
 
 ## 每日签到与打卡日历
@@ -783,6 +834,9 @@ print('是否全部成功:', batch_result.all_succeeded)
 | 查看单个 ID 下载的完整时间 | `result.duration` |
 | 定位本子、章节或图片的内部处理慢点 | 对应实体的 `duration` |
 | 检查批量下载失败项 | `batch_result.failed` |
+| 实时监听单图下载失败 | 继承 `JmDownloader` / `JmAsyncDownloader` 并覆写 `on_image_failed(self, image, error)`（异步需 `async def`） |
+| 仅计算图片路径不建目录 | `option.decide_image_filepath(image, ensure_exists=False)` |
+| 开启图片原子写盘防坏图 | 设置 `JmModuleConfig.FLAG_ATOMIC_SAVE_IMAGE = True`（默认 `False`） |
 
 <details markdown="1">
 <summary>兼容旧版本的返回值解包写法</summary>

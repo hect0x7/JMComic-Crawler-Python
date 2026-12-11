@@ -21,6 +21,7 @@
 ::: jmcomic.jm_downloader
     options:
       members:
+      - DownloadCallback
       - BaseDownloader
       - JmDownloader
 

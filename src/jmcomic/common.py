@@ -3,11 +3,13 @@ import json
 import os
 import re
 import time
+import warnings
 from threading import Thread
 from typing import (
     Any, Callable, Dict, Iterable, List,
     Optional, Set, Tuple, Type, Union,
 )
+from urllib.parse import urlsplit
 
 __all__ = [
     'time_stamp',
@@ -17,8 +19,8 @@ __all__ = [
     'fix_filepath',
     'fix_suffix',
     'mkdir_if_not_exists',
-    'of_file_name',
-    'of_file_suffix',
+    'get_file_name',
+    'get_file_suffix',
     'suffix_not_equal',
     'files_of_dir',
     'parse_unicode_escape_text',
@@ -31,8 +33,6 @@ __all__ = [
     'ProxyBuilder',
     'Postman',
     'SessionPostman',
-    'RequestsPostman',
-    'RequestsSessionPostman',
     'CurlCffiPostman',
     'CurlCffiSessionPostman',
     'Postmans',
@@ -107,18 +107,23 @@ def mkdir_if_not_exists(dirpath: str):
         os.makedirs(dirpath, exist_ok=True)
 
 
-def of_file_name(filepath: str, trim_suffix=False) -> str:
-    name = os.path.basename(filepath)
+def _extract_path(filepath) -> str:
+    filepath = os.fspath(filepath)
+    return urlsplit(filepath).path if isinstance(filepath, str) and '://' in filepath else filepath
+
+
+def get_file_name(filepath: str, trim_suffix=False) -> str:
+    name = os.path.basename(_extract_path(filepath))
     return os.path.splitext(name)[0] if trim_suffix else name
 
 
-def of_file_suffix(filepath: str, trim_comma=False) -> str:
-    ext = os.path.splitext(filepath)[1]
-    return ext.lstrip('.') if trim_comma else ext
+def get_file_suffix(filepath: str, trim_dot=False) -> str:
+    ext = os.path.splitext(_extract_path(filepath))[1]
+    return ext.lstrip('.') if trim_dot else ext
 
 
 def suffix_not_equal(fp1: str, fp2: str) -> bool:
-    return of_file_suffix(fp1) != of_file_suffix(fp2)
+    return get_file_suffix(fp1).lower() != get_file_suffix(fp2).lower()
 
 
 def files_of_dir(abs_dir_path: str) -> List[str]:
@@ -249,7 +254,7 @@ class PackerUtil:
 
     @classmethod
     def decide_mode(cls, filepath: str) -> str:
-        suffix = of_file_suffix(filepath, trim_comma=True)
+        suffix = get_file_suffix(filepath, trim_dot=True)
         return cls.mode_yml if suffix == 'yaml' else suffix
 
     @classmethod
@@ -409,6 +414,23 @@ class ProxyBuilder:
 
 
 class Postman:
+    """
+    HTTP 传输层基类。
+
+    自定义传输实现只需继承本类：
+    1. 定义 ``postman_key``，实现 ``get(url, **kwargs)`` 与 ``post(url, **kwargs)``，
+       在发起请求前通过 ``self.before_request(kwargs)`` 合并 ``self.meta_data``；
+    2. ``self.meta_data``（支持 ``headers`` / ``proxies`` / ``timeout`` / ``impersonate`` /
+       ``cookies``，其中 ``cookies`` 为扁平 ``dict``）、``get_meta_data``、``[]`` 读写与
+       ``copy`` 均由基类提供，无需覆写；
+    3. 上层客户端调用时可能传入 ``headers``、``params``、``data``、``cookies``、
+       ``allow_redirects`` 等关键字参数；
+    4. 通过 ``Postmans.register(CustomPostman)`` 注册后，在配置中将
+       ``client.postman.type`` 设为对应的 ``postman_key`` 即可启用；
+    5. 响应对象需满足最小契约：``status_code: int``、``url``（可 ``str()``）、``text``、
+       ``content``、``json()``、``headers.get('Location')``、``cookies``（可 ``dict()``）、
+       ``redirect_count: int``。
+    """
     postman_key = 'abstract'
 
     @classmethod
@@ -452,75 +474,24 @@ class Postman:
 
 class SessionPostman(Postman):
     postman_key = 'abstract-session'
+    _per_request_only_keys = ('cookies', 'headers', 'proxies', 'params')
 
     def __init__(self, meta_data: Optional[dict] = None) -> None:
         super().__init__(meta_data)
-        self.session = self.create_session(self.meta_data)
+        session_kwargs = {
+            k: v for k, v in self.meta_data.items()
+            if k not in self._per_request_only_keys
+        }
+        self.session = self.create_session(session_kwargs)
 
     def create_session(self, kwargs: dict):
         raise NotImplementedError
-
-    def before_request(self, kwargs: dict) -> dict:
-        return kwargs
 
     def get(self, url: str, **kwargs):
         return self.session.get(url, **self.before_request(kwargs))
 
     def post(self, url: str, **kwargs):
         return self.session.post(url, **self.before_request(kwargs))
-
-    def get_meta_data(self, key=None, dv=None) -> Any:
-        if key is None:
-            return self.session.__dict__
-        return getattr(self.session, key, dv)
-
-    def __getitem__(self, item):
-        return getattr(self.session, item)
-
-    def __setitem__(self, key, value):
-        if key == 'cookies' and isinstance(value, dict):
-            self.session.cookies.update(value)
-            return
-        setattr(self.session, key, value)
-
-
-class RequestsPostman(Postman):
-    postman_key = 'requests'
-
-    def get(self, url: str, **kwargs):
-        import requests
-        return requests.get(url, **self.before_request(kwargs))
-
-    def post(self, url: str, **kwargs):
-        import requests
-        return requests.post(url, **self.before_request(kwargs))
-
-    def before_request(self, kwargs: dict) -> dict:
-        kwargs = super().before_request(kwargs)
-        kwargs.pop('impersonate', None)
-        return kwargs
-
-
-class RequestsSessionPostman(SessionPostman):
-    postman_key = 'requests-session'
-
-    def create_session(self, kwargs: dict):
-        import requests
-        session = requests.Session()
-        if not kwargs.get('headers'):
-            session.headers.clear()
-        for k, v in kwargs.items():
-            if k == 'impersonate' or v is None:
-                continue
-            if k == 'cookies' and isinstance(v, dict):
-                v = requests.sessions.cookiejar_from_dict(v)
-            setattr(session, k, v)
-        return session
-
-    def before_request(self, kwargs: dict) -> dict:
-        kwargs = super().before_request(kwargs)
-        kwargs.pop('impersonate', None)
-        return kwargs
 
 
 class CurlCffiPostman(Postman):
@@ -537,19 +508,34 @@ class CurlCffiPostman(Postman):
 
 class CurlCffiSessionPostman(SessionPostman):
     postman_key = 'curl_cffi_session'
+    # curl_cffi Session.__init__ 接受但 Session.request() 不接受的参数
+    _session_init_only_keys = (
+        'thread', 'use_thread_local_curl', 'base_url', 'trust_env', 'retry',
+        'curl_options', 'curl_infos', 'debug', 'response_class',
+        'raise_for_status', 'cache', 'discard_cookies', 'curl',
+    )
 
     def create_session(self, kwargs: dict):
         from curl_cffi import requests
-        return requests.Session(**kwargs)
+        session_kwargs = {k: v for k, v in kwargs.items() if k != 'discard_cookies'}
+        return requests.Session(discard_cookies=True, **session_kwargs)
+
+    def before_request(self, kwargs: dict) -> dict:
+        req_kwargs = super().before_request(kwargs)
+        for k in self._session_init_only_keys:
+            req_kwargs.pop(k, None)
+        return req_kwargs
 
 
 class Postmans:
     impl_clazz_dict: Dict[str, Type[Postman]] = {
-        RequestsPostman.postman_key: RequestsPostman,
-        RequestsSessionPostman.postman_key: RequestsSessionPostman,
         CurlCffiPostman.postman_key: CurlCffiPostman,
         CurlCffiSessionPostman.postman_key: CurlCffiSessionPostman,
         'cffi': CurlCffiPostman,
+    }
+    _legacy_fallback_map: Dict[str, str] = {
+        'requests': CurlCffiPostman.postman_key,
+        'requests-session': CurlCffiSessionPostman.postman_key,
     }
 
     @classmethod
@@ -560,6 +546,14 @@ class Postmans:
     def get_impl_clazz(cls, key: str) -> Type[Postman]:
         clazz = cls.impl_clazz_dict.get(key, None)
         if clazz is None:
+            fallback_key = cls._legacy_fallback_map.get(key)
+            if fallback_key is not None:
+                warnings.warn(
+                    f'postman "{key}" 已在 2.7.15 移除，已自动兼容回退到 "{fallback_key}"，建议将配置改为 "{fallback_key}"',
+                    UserWarning,
+                    stacklevel=2,
+                )
+                return cls.impl_clazz_dict[fallback_key]
             raise AssertionError(f'key "{key}" not found in registry of {Postman}')
         return clazz
 
@@ -593,9 +587,7 @@ class Postmans:
         if proxies is not None and not isinstance(proxies, dict):
             meta_data['proxies'] = ProxyBuilder.build_by_str(proxies)
 
-        impl_type = data.get('type', 'requests')
-        if impl_type.startswith('requests') and 'impersonate' in meta_data:
-            meta_data.pop('impersonate')
+        impl_type = data.get('type', 'curl_cffi')
 
         clazz = cls.get_impl_clazz(impl_type)
         return clazz(meta_data)

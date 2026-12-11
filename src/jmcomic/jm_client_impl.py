@@ -86,6 +86,7 @@ class AbstractJmClient(JmcomicClient):
                            url,
                            is_image=False,
                            ts=None,
+                           retry_times: Optional[int] = None,
                            **kwargs,
                            ):
         """
@@ -100,9 +101,14 @@ class AbstractJmClient(JmcomicClient):
         :param request: 请求方法
         :param url: 图片url / path (/album/xxx)
         :param is_image: 是否是图片请求
+        :param retry_times: 可选的单次请求最大重试次数覆盖（传 0 表示禁用自动重试）
         :param kwargs: 请求方法的kwargs
         """
-        if self.domain_retry_strategy:
+        max_retry = self.retry_times if retry_times is None else retry_times
+        if max_retry < 0:
+            raise ValueError(f'retry_times must be >= 0, got {max_retry}')
+
+        if self.domain_retry_strategy and retry_times is None:
             return self.domain_retry_strategy(self,
                                               request,
                                               url,
@@ -129,7 +135,7 @@ class AbstractJmClient(JmcomicClient):
             else:
                 req_path, candidates, use_image_domains = None, None, False
 
-        for retry in range(self.retry_times + 1):
+        for retry in range(max_retry + 1):
             # 每次尝试都按当前失败次数选最小值；不重排候选列表或全局图床列表。
             domain = self._pick_domain(candidates, use_image_domains) if candidates is not None else None
             req_url = self.of_api_url(req_path, domain) if domain is not None else url
@@ -145,7 +151,7 @@ class AbstractJmClient(JmcomicClient):
                 domain_desc = f'{domain} of {candidates}' if candidates is not None else 'None'
                 jm_log('req.retry',
                        ', '.join([
-                           f'次数: [{retry}/{self.retry_times}]',
+                           f'次数: [{retry}/{max_retry}]',
                            f'域名: [{domain_desc}]',
                            f'路径: [{req_url}]',
                            f'参数: [{req_kwargs if "login" not in req_url else "#login_form#"}]',
@@ -297,55 +303,148 @@ class JmHtmlClient(AbstractJmClient):
     API_ALBUM_PAGINATION = '/ajax/album_pagination'
     API_FORUM = '/ajax/forum_more'
 
+    @classmethod
+    def _check_ajax_favorite_resp(cls, resp, url: str, auth_keyword: str):
+        cls.raise_if_auth_expired(resp, url)
+        res = resp.json()
+        if res['status'] != 1:
+            error_msg = JmcomicText.parse_ajax_alert_msg(res['msg'])
+            etype = AuthExpiredException if auth_keyword in error_msg else ResponseUnexpectedException
+            cls.raise_request_error(resp, error_msg, etype=etype)
+        return resp
+
+    @classmethod
+    def _parse_ajax_comment_resp(cls, resp, url: str) -> JmAlbumCommentResp:
+        cls.raise_if_auth_expired(resp, url)
+        json_resp = JmJsonResp(resp)
+        json_resp.require_success()
+        res = json_resp.json()
+        if not isinstance(res, dict) or res.get('err') is not False:
+            msg = JmcomicText.parse_ajax_alert_msg(res.get('msg') if isinstance(res, dict) else None)
+            etype = (
+                AuthExpiredException
+                if isinstance(msg, str) and JmcomicText.HTML_AJAX_COMMENT_AUTH_MSG in msg
+                else ResponseUnexpectedException
+            )
+            cls.raise_request_error(resp, msg, etype=etype)
+
+        return JmAlbumCommentResp(
+            resp,
+            cid=res.get('cid'),
+            msg=str(res.get('msg', '')),
+            raw_data=res,
+        )
+
     def add_favorite_album(self,
                            album_id,
                            folder_id='0',
                            ):
+        aid = JmcomicText.parse_to_jm_id(album_id)
         resp = self.post(
             '/ajax/favorite_album',
             data={
-                'album_id': str(album_id),
+                'album_id': aid,
                 'fid': str(folder_id),
             },
         )
-
-        res = resp.json()
-
-        if res['status'] != 1:
-            msg = parse_unicode_escape_text(res['msg'])
-            error_msg = PatternTool.match_or_default(msg, JmcomicText.pattern_ajax_favorite_msg, msg)
-            # 此圖片已經在您最喜愛的清單！
-
-            self.raise_request_error(
-                resp,
-                error_msg
-            )
-
-        return resp
+        return self._check_ajax_favorite_resp(
+            resp,
+            '/ajax/favorite_album',
+            JmcomicText.HTML_AJAX_ADD_FAVORITE_AUTH_MSG,
+        )
 
     def delete_favorite_album(self,
                               album_id,
                               folder_id='0',
                               ):
+        aid = JmcomicText.parse_to_jm_id(album_id)
         resp = self.post(
             '/ajax/delete_favorite_album',
             data={
-                'album_id': str(album_id),
+                'album_id': aid,
             },
         )
+        return self._check_ajax_favorite_resp(
+            resp,
+            '/ajax/delete_favorite_album',
+            JmcomicText.HTML_AJAX_DEL_FAVORITE_AUTH_MSG,
+        )
 
-        res = resp.json()
-
-        if res['status'] != 1:
-            msg = parse_unicode_escape_text(res['msg'])
-            error_msg = PatternTool.match_or_default(msg, JmcomicText.pattern_ajax_favorite_msg, msg)
-
-            self.raise_request_error(
-                resp,
-                error_msg
+    @classmethod
+    def _resolve_favorite_username(cls, client, username: str, method_name: str) -> str:
+        if username == '':
+            ExceptionTool.require_true(
+                client._username is not None,
+                f'{method_name}方法需要传username参数或先调用login方法',
             )
+            return client._username
+        return username
 
+    @classmethod
+    def _check_favorite_folder_html_resp(cls, resp):
+        if resp.status_code != 200:
+            cls.raise_request_error(resp, f'收藏夹操作失败，状态码为{resp.status_code}')
+        error_msg, has_success = JmcomicText.parse_html_favorite_toastr(resp.text)
+        if error_msg is not None:
+            cls.raise_request_error(resp, error_msg)
+        if not has_success:
+            cls.raise_request_error(resp, '收藏夹操作失败（请检查参数是否合法，例如目标 folder_id 不能为 0）')
         return resp
+
+    def _edit_favorite_folder(self,
+                              data: Dict[str, str],
+                              username: str,
+                              method_name: str,
+                              **kwargs,
+                              ):
+        user = self._resolve_favorite_username(self, username, method_name)
+        url = f'/user/{user}/favorite/albums'
+        resp = self.post(url, data=data, **kwargs)
+        self.raise_if_auth_expired(resp, url)
+        return self._check_favorite_folder_html_resp(resp)
+
+    def create_favorite_folder(self, folder_name: str, username: str = ''):
+        """
+        网页端新建收藏夹（POST /user/{username}/favorite/albums，非幂等操作禁用自动重试）。
+        注：若尚未调用 login()，需显式传入 username。
+        """
+        return self._edit_favorite_folder(
+            {'addfolder-name': folder_name},
+            username,
+            'create_favorite_folder',
+            retry_times=0,
+        )
+
+    def rename_favorite_folder(self, folder_id, folder_name: str, username: str = ''):
+        """
+        网页端重命名收藏夹（POST /user/{username}/favorite/albums）。
+        """
+        return self._edit_favorite_folder(
+            {'editfolder-fid': str(folder_id), 'editfolder-name': folder_name},
+            username,
+            'rename_favorite_folder',
+        )
+
+    def delete_favorite_folder(self, folder_id, username: str = ''):
+        """
+        网页端删除空收藏夹（POST /user/{username}/favorite/albums）。
+        注意：服务端要求收藏夹为空，若仍有漫画会返回错误并抛异常。
+        """
+        return self._edit_favorite_folder({'deletefolder-name': str(folder_id)}, username, 'delete_favorite_folder')
+
+    def move_favorite_album(self, album_id, folder_id, username: str = ''):
+        """
+        网页端将已收藏的本子移动到指定收藏夹（POST /user/{username}/favorite/albums）。
+        注意：目标 folder_id 必须是已创建的真实收藏夹 FID，服务端不接受 '0'。
+        """
+        return self._edit_favorite_folder(
+            {
+                'movefolder-fid': str(folder_id),
+                'movefolder-aid': JmcomicText.parse_to_jm_id(album_id),
+            },
+            username,
+            'move_favorite_album',
+        )
 
     def get_album_detail(self, album_id, allow_redirect=True) -> JmAlbumDetail:
         return self.fetch_detail_entity(album_id, 'album')
@@ -457,6 +556,14 @@ class JmHtmlClient(AbstractJmClient):
 
     # -- 帐号管理 --
 
+    @staticmethod
+    def _build_login_status_error_msg(resp) -> str:
+        msg = f'登录失败，状态码为{resp.status_code}'
+        location = resp.headers.get('Location') or resp.headers.get('location')
+        if location:
+            msg += f'（重定向至 {location}，请更换可用网页域名或改用 API 客户端）'
+        return msg
+
     def login(self,
               username,
               password,
@@ -475,26 +582,31 @@ class JmHtmlClient(AbstractJmClient):
             'submit_login': '',
         }
 
+        # 仅在本次登录请求中剥离旧 AVS，不修改客户端共享 cookies，避免服务端复用过期 session 且失败时无需回滚
+        req_cookies = {
+            k: v for k, v in (self.get_meta_data('cookies') or {}).items()
+            if k != 'AVS'
+        }
+
         resp = self.post('/login',
                          data=data,
+                         cookies=req_cookies,
                          allow_redirects=False,
                          )
 
         if resp.status_code != 200:
-            self.raise_request_error(resp, f'登录失败，状态码为{resp.status_code}')
+            self.raise_request_error(resp, self._build_login_status_error_msg(resp))
 
         res = resp.json()
         if res.get('status') != 1:
             errors = res.get('errors') or [res.get('msg', '登录失败')]
             self.raise_request_error(resp, f'登录失败：{errors[0]}')
 
-        orig_cookies = self.get_meta_data('cookies') or {}
         new_cookies = dict(resp.cookies)
-        # 重复登录下存在bug，AVS会丢失
-        if 'AVS' in orig_cookies and 'AVS' not in new_cookies:
-            return resp
+        if not new_cookies.get('AVS'):
+            self.raise_request_error(resp, '登录失败：响应未返回有效 AVS')
 
-        self['cookies'] = new_cookies
+        self['cookies'] = {**req_cookies, **new_cookies}
         self._username = username
 
         return resp
@@ -505,18 +617,18 @@ class JmHtmlClient(AbstractJmClient):
                         folder_id='0',
                         username='',
                         ) -> JmFavoritePage:
-        if username == '':
-            ExceptionTool.require_true(self._username is not None, 'favorite_folder方法需要传username参数')
-            username = self._username
+        username = self._resolve_favorite_username(self, username, 'favorite_folder')
 
+        url = f'/user/{username}/favorite/albums'
         resp = self.get_jm_html(
-            f'/user/{username}/favorite/albums',
+            url,
             params={
                 'page': page,
                 'o': order_by,
                 'folder': folder_id,
             }
         )
+        self.raise_if_auth_expired(resp, url)
 
         return JmPageTool.parse_html_to_favorite_page(resp.text, page)
 
@@ -599,13 +711,13 @@ class JmHtmlClient(AbstractJmClient):
 
         return JmDailyCheckinResp(resp, code, msg, res)
 
-    def get_jm_html(self, url, require_200=True, **kwargs):
+    def get_jm_html(self, url, **kwargs):
         """
         请求禁漫网页的入口
         """
         resp = self.get(url, **kwargs)
 
-        if require_200 is True and resp.status_code != 200:
+        if resp.status_code != 200:
             # 检查是否是特殊的状态码（JmModuleConfig.JM_ERROR_STATUS_CODE）
             # 如果是，直接抛出异常
             self.check_special_http_code(resp)
@@ -622,12 +734,12 @@ class JmHtmlClient(AbstractJmClient):
             return
 
         latest_headers = kwargs.get('headers', None)
-        base_headers = self.get_meta_data('headers', None) or JmModuleConfig.new_html_headers(domain)
+        base_headers = dict(self.get_meta_data('headers', None) or JmModuleConfig.new_html_headers(domain))
         base_headers.update(latest_headers or {})
         kwargs['headers'] = base_headers
 
     @classmethod
-    def raise_request_error(cls, resp, msg: Optional[str] = None):
+    def raise_request_error(cls, resp, msg: Optional[str] = None, etype=ResponseUnexpectedException):
         """
         请求如果失败，统一由该方法抛出异常
         """
@@ -648,7 +760,7 @@ class JmHtmlClient(AbstractJmClient):
                 if dump_path is not None:
                     msg += f'\n已将响应文本持久化到文件: [{dump_path}]'
 
-        ExceptionTool.raises_resp(msg, resp)
+        ExceptionTool.raises_resp(msg, resp, etype)
 
     def album_comment(self,
                       video_id,
@@ -658,8 +770,9 @@ class JmHtmlClient(AbstractJmClient):
                       comment_id=None,
                       **kwargs,
                       ) -> JmAlbumCommentResp:
+        aid = JmcomicText.parse_to_jm_id(video_id)
         data = {
-            'video_id': video_id,
+            'video_id': aid,
             'comment': comment,
             'originator': originator,
             'status': status,
@@ -673,15 +786,13 @@ class JmHtmlClient(AbstractJmClient):
             data['forum_subject'] = 1
 
         jm_log('album.comment',
-               f'{video_id}: [{comment}]' +
+               f'{aid}: [{comment}]' +
                (f' to ({comment_id})' if comment_id is not None else '')
                )
 
-        resp = self.post('/ajax/album_comment', data=data)
-
-        ret = JmAlbumCommentResp(resp)
-        ret.require_success()
-        jm_log('album.comment', f'{video_id}: [{comment}] ← ({ret.model().cid})')
+        resp = self.post('/ajax/album_comment', data=data, retry_times=0)
+        ret = self._parse_ajax_comment_resp(resp, '/ajax/album_comment')
+        jm_log('album.comment', f'{aid}: [{comment}] ← ({ret.cid})')
 
         return ret
 
@@ -727,17 +838,35 @@ class JmHtmlClient(AbstractJmClient):
         return JmPageTool.parse_html_to_album_comment_page(ret.model(), page)
 
     @classmethod
+    def raise_if_auth_expired(cls, resp, url: str):
+        """
+        检查网页端受保护页面请求是否因未登录或登录态已失效而被重定向到 /login。
+        """
+        req_path = urlsplit(str(url)).path.rstrip('/')
+        if req_path == '/login':
+            return
+
+        resp_url: str = str(resp.url)
+        resp_path = urlsplit(resp_url).path.rstrip('/')
+        if resp_path == '/login':
+            ExceptionTool.raises_resp(
+                f'未登录或登录状态已失效，请求 [{url}] 被重定向到登录页 [{resp_url}]',
+                resp,
+                AuthExpiredException,
+            )
+
+    @classmethod
     def require_resp_success_else_raise(cls, resp, url: str):
         """
         :param resp: 响应对象
         :param url: /photo/12412312
         """
-        resp_url: str = resp.url
+        resp_url: str = str(resp.url)
 
         # 1. 是否是特殊的内容
         cls.check_special_text(resp)
 
-        # 2. 检查响应发送重定向，重定向url是否表示错误网页，即 /error/xxx
+        # 2. 检查响应是否重定向到了错误网页（/error/xxx）
         if resp.redirect_count == 0 or '/error/' not in resp_url:
             return
 
@@ -805,7 +934,9 @@ class JmApiClient(AbstractJmClient):
     API_SCRAMBLE = '/chapter_view_template'
     API_SETTING = '/setting'
     API_FAVORITE = '/favorite'
+    API_FAVORITE_FOLDER = '/favorite_folder'
     API_FORUM = '/forum'
+    API_COMMENT = '/comment'
     API_DAILY = '/daily'
     API_DAILY_CHK = '/daily_chk'
 
@@ -1035,15 +1166,22 @@ class JmApiClient(AbstractJmClient):
         }
 
         """
+        # 仅在本次登录请求中剥离旧 AVS，不修改客户端共享 cookies，避免服务端原样回吐过期 session 且失败时无需回滚
+        req_cookies = {
+            k: v for k, v in (self.get_meta_data('cookies') or {}).items()
+            if k != 'AVS'
+        }
         resp = self.req_api('/login', False, data={
             'username': username,
             'password': password,
-        })
+        }, cookies=req_cookies)
 
         res_data = resp.res_data
-        cookies = dict(resp.resp.cookies)
-        cookies.update({'AVS': res_data['s']})
-        self['cookies'] = cookies
+        avs = res_data.get('s')
+        if not avs:
+            ExceptionTool.raises_resp('登录失败：响应未返回有效 AVS', resp)
+
+        self['cookies'] = {**req_cookies, **dict(resp.resp.cookies), 'AVS': avs}
         self._username = username
         self._user_id = str(res_data['uid']) if 'uid' in res_data else None
 
@@ -1074,7 +1212,43 @@ class JmApiClient(AbstractJmClient):
                       comment_id=None,
                       **kwargs,
                       ) -> JmAlbumCommentResp:
-        raise NotImplementedError('移动端 API 不支持评论功能，请使用网页端 JmHtmlClient')
+        """
+        发表本子评论或回复评论（移动端 POST /comment）。
+
+        - 对齐官方 2.1.15 APK 行为：官方 HttpUtil.fetchPost 不执行自动重试，本方法强制 retry_times=0，
+          避免网络超时重发导致重复评论或触发频率限制；
+        - originator、status 为网页端兼容参数，移动端接口不使用；
+        - 与网页端统一返回 JmAlbumCommentResp，可通过 resp.cid / resp.msg / resp.raw_data 访问结果。
+        """
+        aid = JmcomicText.parse_to_jm_id(video_id)
+        data = {
+            'comment': comment,
+            'aid': aid,
+        }
+        if comment_id is not None:
+            data['comment_id'] = str(comment_id)
+
+        jm_log('album.comment',
+               f'{aid}: [{comment}]' +
+               (f' to ({comment_id})' if comment_id is not None else '')
+               )
+
+        resp = self.req_api(
+            self.API_COMMENT,
+            get=False,
+            data=data,
+            retry_times=0,
+        )
+        self.require_resp_status_ok(resp)
+        res_data = resp.res_data
+        ret = JmAlbumCommentResp(
+            resp.resp,
+            cid=res_data.get('cid'),
+            msg=str(res_data.get('msg', '')),
+            raw_data=res_data,
+        )
+        jm_log('album.comment', f'{aid}: [{comment}] ← ({ret.cid})')
+        return ret
 
     def album_pagination(self,
                          jm_id: str,
@@ -1119,17 +1293,23 @@ class JmApiClient(AbstractJmClient):
         - 加入收藏: {"status": "ok", "msg": "漫畫添加到您最喜愛的清單！", "type": "add"}
         - 移除收藏: {"status": "ok", "msg": "已移除收藏", "type": "remove"}
 
+        对齐官方 2.1.15 APK 行为：官方 HttpUtil.fetchGet 会自动重试，但 HttpUtil.fetchPost
+        完全不重试；鉴于 /favorite 属于非幂等 Toggle 写接口，本方法首发与回滚请求均强制
+        retry_times=0，避免超时重发导致服务端状态被二次翻转。
+
         :param album_id: 本子ID
-        :param folder_id: 移动端没有提供 folder_id 参数，保留参数兼容
+        :param folder_id: 移动端 /favorite 本身不接收 folder_id，保留参数兼容（分组移动请用 move_favorite_album 或 add_favorite_album）
         :param expected_type: 期望的操作类型 ('add' | 'remove')，如果不匹配则抛异常
         :param rollback_when_mismatch: 当实际操作与 expected_type 不匹配时，是否再次请求回滚还原收藏状态
         """
+        aid = JmcomicText.parse_to_jm_id(album_id)
         resp = self.req_api(
             self.API_FAVORITE,
             get=False,
             data={
-                'aid': album_id,
+                'aid': aid,
             },
+            retry_times=0,
         )
 
         self.require_resp_status_ok(resp)
@@ -1149,7 +1329,8 @@ class JmApiClient(AbstractJmClient):
         rollback_resp = self.req_api(
             self.API_FAVORITE,
             get=False,
-            data={'aid': album_id},
+            data={'aid': aid},
+            retry_times=0,
         )
         rollback_data = rollback_resp.model_data
         expected_rollback_type = 'remove' if actual_type == 'add' else 'add'
@@ -1173,10 +1354,23 @@ class JmApiClient(AbstractJmClient):
                            ):
         """
         把本子加入收藏夹。
-        如果当前已收藏，将回滚并抛出异常以保证收藏语义明确。
+
+        对齐官方 2.1.15 APK 的两步收藏交互：
+        1. 先调用 POST /favorite（toggle_favorite_album）将本子加入默认收藏；
+           如果当前已收藏，将回滚并抛出异常以保证收藏语义明确；
+        2. 当传入非默认 folder_id（非空且不等于 '0'）时，继续调用 move_favorite_album
+           （POST /favorite_folder, type='move'）把该本子移入指定收藏夹，最终仍返回加入收藏的响应。
+           注意：服务端仅接受已创建的真实收藏夹 FID，传入不存在的 FID 将在第二步抛错（本子保留在默认收藏中）。
         """
-        return self.toggle_favorite_album(album_id, folder_id, expected_type='add',
-                                          rollback_when_mismatch=rollback_when_mismatch)
+        resp = self.toggle_favorite_album(
+            album_id,
+            folder_id,
+            expected_type='add',
+            rollback_when_mismatch=rollback_when_mismatch,
+        )
+        if folder_id is not None and str(folder_id) not in ('', '0'):
+            self.move_favorite_album(album_id, folder_id)
+        return resp
 
     def delete_favorite_album(self,
                               album_id,
@@ -1189,6 +1383,61 @@ class JmApiClient(AbstractJmClient):
         """
         return self.toggle_favorite_album(album_id, folder_id, expected_type='remove',
                                           rollback_when_mismatch=rollback_when_mismatch)
+
+    def _edit_favorite_folder(self, data: Dict[str, str], **kwargs) -> JmApiResp:
+        """
+        移动端 POST /favorite_folder 统一写入口。
+        默认保留多域名重试，非幂等操作（如新建收藏夹）可显式传入 retry_times=0。
+        """
+        resp = self.req_api(
+            self.API_FAVORITE_FOLDER,
+            get=False,
+            data=data,
+            **kwargs,
+        )
+        self.require_resp_status_ok(resp)
+        return resp
+
+    def create_favorite_folder(self, folder_name: str, username: str = '') -> JmApiResp:
+        """
+        新建收藏夹（POST /favorite_folder, type='add'，非幂等操作禁用自动重试以防重复建夹）。
+        注：接口返回仅含 status/msg，不含新夹 FID，如需 FID 可随后调用 favorite_folder() 查询；username 为网页端兼容参数，移动端忽略。
+        """
+        return self._edit_favorite_folder({
+            'type': 'add',
+            'folder_name': folder_name,
+        }, retry_times=0)
+
+    def rename_favorite_folder(self, folder_id, folder_name: str, username: str = '') -> JmApiResp:
+        """
+        重命名收藏夹（POST /favorite_folder, type='edit'；username 为网页端兼容参数，移动端忽略）。
+        """
+        return self._edit_favorite_folder({
+            'type': 'edit',
+            'folder_id': str(folder_id),
+            'folder_name': folder_name,
+        })
+
+    def delete_favorite_folder(self, folder_id, username: str = '') -> JmApiResp:
+        """
+        删除收藏夹（POST /favorite_folder, type='del'；username 为网页端兼容参数，移动端忽略）。
+        注意：服务端要求收藏夹为空，若仍有漫画会返回 fail 并抛出异常。
+        """
+        return self._edit_favorite_folder({
+            'type': 'del',
+            'folder_id': str(folder_id),
+        })
+
+    def move_favorite_album(self, album_id, folder_id, username: str = '') -> JmApiResp:
+        """
+        将已收藏的本子移动到指定收藏夹（POST /favorite_folder, type='move'；username 为网页端兼容参数，移动端忽略）。
+        注意：目标 folder_id 必须是已创建的真实收藏夹 FID，服务端不接受 '0'。
+        """
+        return self._edit_favorite_folder({
+            'type': 'move',
+            'folder_id': str(folder_id),
+            'aid': JmcomicText.parse_to_jm_id(album_id),
+        })
 
     def get_daily(self,
                   user_id: str | None = None,
@@ -1288,10 +1537,9 @@ class JmApiClient(AbstractJmClient):
     # noinspection PyMethodMayBeStatic
     def decide_headers_and_ts(self, kwargs, url):
         # 获取时间戳
-        if url == self.API_SCRAMBLE:
+        if urlsplit(url).path.rstrip('/') == self.API_SCRAMBLE:
             # /chapter_view_template
-            # 这个接口很特殊，用的密钥 18comicAPPContent 而不是 18comicAPP
-            # 如果用后者，则会返回403信息
+            # 这个接口很特殊，用的密钥 APP_TOKEN_SECRET_2 (18comicAPPContent) 而不是 APP_TOKEN_SECRET (185Hcomic3PAPP7R)
             ts = time_stamp()
             token, tokenparam = JmCryptoTool.token_and_tokenparam(ts, secret=JmMagicConstants.APP_TOKEN_SECRET_2)
 
@@ -1341,8 +1589,8 @@ class JmApiClient(AbstractJmClient):
             msg = JmModuleConfig.JM_ERROR_STATUS_CODE.get(code, f'HTTP状态码: {code}')
             ExceptionTool.raises_resp(f"禁漫API异常响应, {msg}", resp)
 
-        url = str(getattr(resp, 'url', None) or getattr(getattr(resp, 'request', None), 'url', ''))
-        if cls.API_SCRAMBLE in url:
+        url_path = urlsplit(str(resp.url)).path.rstrip('/')
+        if url_path == cls.API_SCRAMBLE:
             # /chapter_view_template 这个接口不是返回json数据，不做检查
             return resp
 
@@ -1354,7 +1602,7 @@ class JmApiClient(AbstractJmClient):
                 resp,
             )
 
-        if ts is not None and urlsplit(url).path.rstrip('/') == cls.API_CHAPTER:
+        if ts is not None and url_path == cls.API_CHAPTER:
             api_resp = JmApiResp(resp, ts)
             if api_resp.is_success and api_resp.encoded_data:
                 try:
@@ -1457,7 +1705,7 @@ class JmApiClient(AbstractJmClient):
             if self.get_meta_data('cookies'):
                 return
 
-            self['cookies'] = self.get_cookies()
+            self['cookies'] = dict(self.get_cookies())
 
     @field_cache("APP_COOKIES", obj=JmModuleConfig)
     def get_cookies(self):

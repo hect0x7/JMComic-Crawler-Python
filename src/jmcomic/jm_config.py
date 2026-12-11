@@ -144,7 +144,7 @@ class JmMagicConstants:
     APP_TOKEN_SECRET_2 = '18comicAPPContent'
     APP_DATA_SECRET = '185Hcomic3PAPP7R'
     API_DOMAIN_SERVER_SECRET = 'diosfjckwpqpdfjkvnqQjsik'
-    APP_VERSION = '2.1.14'
+    APP_VERSION = '2.1.15'
 
 
 # 模块级别共用配置
@@ -201,6 +201,7 @@ class JmModuleConfig:
     www.cdnutc.cc
     www.cdngwc.net
     www.cdngwc.club
+    www.cdnutc.me
     ''')
 
     DOMAIN_API_UPDATED_LIST = None
@@ -289,6 +290,8 @@ class JmModuleConfig:
     # 当正则匹配异常时，将响应文本持久化到文件，方便debug定位解析失败原因
     # 文件会保存在当前工作目录下的 jmcomic_debug/ 中，路径会打印在异常信息中
     FLAG_DUMP_HTML_ON_REGEX_ERROR = False
+    # 图片保存时是否启用同目录临时文件 + os.replace 原子落盘，防止写入中断留下损坏的半截图片
+    FLAG_ATOMIC_SAVE_IMAGE = False
 
     # 关联dir_rule的自定义字段与对应的处理函数
     # 例如:

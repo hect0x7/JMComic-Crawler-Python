@@ -1,9 +1,8 @@
-curl_cffi
+curl_cffi>=0.11.2
 PyYAML
 Pillow
 psutil
 pycryptodome
-requests
 rich
 jm-view-server
 zhconv

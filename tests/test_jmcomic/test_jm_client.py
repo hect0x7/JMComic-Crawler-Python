@@ -52,34 +52,39 @@ class Test_Client(JmTestConfigurable):
         )
 
     def test_html_login_success(self):
+        from jmcomic.common import Postman
         client = object.__new__(JmHtmlClient)
         response = SimpleNamespace(
             status_code=200,
+            redirect_count=0,
             url='https://example.com/login',
             text='{"status": 1, "msg": "ok"}',
+            content=b'{"status": 1, "msg": "ok"}',
             json=lambda: {'status': 1, 'msg': 'ok'},
             cookies={'AVS': 'test_avs'},
         )
         client.post = Mock(return_value=response)
-        client.postman = {}
-        client.get_meta_data = Mock(return_value={})
-        client._meta_data = {}
+        client.postman = Postman({})
 
         result = JmHtmlClient.login(client, 'test_user', 'test_pass')
         self.assertIs(result, response)
         self.assertEqual(client._username, 'test_user')
+        self.assertEqual(client['cookies']['AVS'], 'test_avs')
 
     def test_html_login_failure_raises(self):
+        from jmcomic.common import Postman
         client = object.__new__(JmHtmlClient)
         response = SimpleNamespace(
             status_code=200,
+            redirect_count=0,
             url='https://example.com/login',
             text='{"status": 2, "errors": ["用户名称与密码不符合。"]}',
+            content='{"status": 2, "errors": ["用户名称与密码不符合。"]}'.encode('utf-8'),
             json=lambda: {'status': 2, 'errors': ['用户名称与密码不符合。']},
             cookies={},
         )
         client.post = Mock(return_value=response)
-        client.get_meta_data = Mock(return_value={})
+        client.postman = Postman({})
 
         with self.assertRaises(JmcomicException):
             JmHtmlClient.login(client, 'test_user', 'wrong_pass')

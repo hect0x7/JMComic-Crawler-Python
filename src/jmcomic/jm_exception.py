@@ -60,6 +60,10 @@ class MissingAlbumPhotoException(ResponseUnexpectedException):
         return self.from_context(ExceptionTool.CONTEXT_KEY_MISSING_JM_ID)
 
 
+class AuthExpiredException(ResponseUnexpectedException):
+    description = '未登录或登录状态已失效异常'
+
+
 class RequestRetryAllFailException(JmcomicException):
     description = '请求重试全部失败异常'
 

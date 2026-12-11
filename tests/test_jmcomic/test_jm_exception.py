@@ -271,6 +271,7 @@ class Test_RequestRetryAllFailException(unittest.TestCase):
                     if isinstance(client, AsyncJmcomicClient):
                         client._retry_times = 0
                         client._has_setup = True
+                        client.meta_data = {}
 
                         async def ensure_session():
                             pass

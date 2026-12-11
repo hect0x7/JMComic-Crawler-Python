@@ -2,7 +2,7 @@
 异步下载器 —— 对齐 sync JmDownloader
 
 设计原则：
-- 继承 JmDownloader，复用回调体系（before_album/after_album 等）和 plugin 调用
+- 继承 BaseDownloader，复用回调体系（before_album/after_album 等）和 plugin 调用
 - 下载 IO（asyncio）与 CPU 解密（ThreadPoolExecutor）流水线化
 - 通过 asyncio.Semaphore 控制并发
 """
@@ -23,7 +23,6 @@ from .jm_task_context import (
     bind_jm_task_context,
     JTC,
 )
-from .jm_toolkit import JmImageTool
 
 
 class JmAsyncDownloader(BaseDownloader):
@@ -33,7 +32,7 @@ class JmAsyncDownloader(BaseDownloader):
     核心设计：
     - 下载 IO 与 CPU 解密（ThreadPoolExecutor）完全流水线化
     - 通过 asyncio.Semaphore 实现并发控制
-    - 继承 JmDownloader 的回调体系和 Plugin 调用
+    - 继承 BaseDownloader 的回调体系和 Plugin 调用
     """
 
     def __init__(self,
@@ -224,6 +223,7 @@ class JmAsyncDownloader(BaseDownloader):
         except Exception as e:
             jm_log('image.failed', f'图片下载失败: [{image.download_url}], 异常: [{e}]', e)
             self.download_failed_image.append((image, e))
+            await self.on_image_failed(image, e)
             self.raise_if_cancelled()
 
     @record_download_duration('image_started_at')
@@ -246,71 +246,23 @@ class JmAsyncDownloader(BaseDownloader):
             return
 
         decode_image = self.option.decide_download_image_decode(image)
+        scramble_id = int(image.scramble_id) if image.scramble_id else None
 
         # 异步下载图片（受 image semaphore 限流，并将解密写盘过程也锁入信号量范围内，防大字节积压）
         async with self._image_semaphore:
             # 排队期间可能被取消；执行 I/O 前必须再次检查。
             self.raise_if_cancelled()
             img_resp = await self.client.get_jm_image(image.download_url)
-            img_bytes = img_resp.content
-
-            # 提交到线程池解密并保存
-            if decode_image and image.scramble_id:
-                await self._run_in_decode_pool(
-                    self._decode_and_save,
-                    img_bytes,
-                    int(image.scramble_id),
-                    int(image.aid),
-                    image.img_file_name,
-                    img_save_path,
-                )
-            else:
-                # 不解密保存。对齐 sync transfer_to(decode_image=False)：
-                # 当目标后缀与原图后缀不一致时，需经 PIL 做格式转换。
-                # 与 sync 一致：比较后缀前先剥离 url 的 ?query 部分，避免 query 干扰后缀判定。
-                from .common import suffix_not_equal
-                img_url = image.download_url
-                qi = img_url.find('?')
-                if qi != -1:
-                    img_url = img_url[:qi]
-                need_convert = suffix_not_equal(img_url, img_save_path)
-                await self._run_in_decode_pool(
-                    self._save_raw,
-                    img_bytes,
-                    img_save_path,
-                    need_convert,
-                )
+            img_resp.require_success()
+            await self._run_in_decode_pool(
+                img_resp.transfer_to,
+                img_save_path,
+                scramble_id,
+                decode_image,
+                image.download_url,
+            )
 
         await self.after_image(image, img_save_path)
-
-    # ======================================================================
-    # 磁盘写入（在线程池中执行）
-    # ======================================================================
-
-    @staticmethod
-    def _decode_and_save(image_bytes, scramble_id, aid, img_file_name, save_path):
-        """
-        解密图片并保存到磁盘（在线程池中执行）。
-        与 Sync 版对齐的直接写文件方式。
-        保存目录已由 decide_image_filepath(ensure_exists=True) 创建，此处不重复 makedirs。
-        """
-        num = JmImageTool.get_num(scramble_id, aid, img_file_name)
-        img_src = JmImageTool.open_image(image_bytes)
-        JmImageTool.decode_and_save(num, img_src, save_path)
-
-    @staticmethod
-    def _save_raw(image_bytes, save_path, need_convert=False):
-        """
-        不解密保存。
-        - need_convert=False：直接写原始字节（如 .gif，或后缀与原图一致时）。
-        - need_convert=True：经 PIL 按 save_path 后缀做格式转换（对齐 sync save_resp_img）。
-        保存目录已由 decide_image_filepath(ensure_exists=True) 创建，此处不重复 makedirs。
-        """
-        if need_convert:
-            JmImageTool.save_image(JmImageTool.open_image(image_bytes), save_path)
-        else:
-            with open(save_path, 'wb') as f:
-                f.write(image_bytes)
 
     # ======================================================================
     # 生命周期
@@ -375,6 +327,15 @@ class JmAsyncDownloader(BaseDownloader):
 
         # 4. 插件回调
         await self._dispatch_plugin('after_image', image=image, downloader=self)
+
+    async def on_image_failed(self, image: JmImageDetail, error: BaseException):
+        """
+        异步单张图片下载失败时的回调钩子（默认空实现，覆写时请保持 async def）。
+
+        调用时机：在失败日志输出、且 (image, error) 已写入 self.download_failed_image 之后、
+        raise_if_cancelled() 之前触发；可在回调中调用控制器的 cancel() 及时中止后续任务。
+        """
+        pass
 
     def shutdown(self):
         """关闭解密线程池"""

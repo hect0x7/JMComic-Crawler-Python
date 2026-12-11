@@ -81,11 +81,27 @@ class DirRule:
     def decide_album_root_dir(self, album: JmAlbumDetail) -> str:
         return self.apply_rule_to_path(album, None, True)
 
+    @classmethod
+    def _is_photo_rule_segment(cls, rule: str, parser: Callable) -> bool:
+        if parser == cls.parse_detail_rule:
+            return not rule.startswith('A')
+
+        if parser == cls.parse_f_string_rule:
+            from string import Formatter
+            for _, field_name, format_spec, _ in Formatter().parse(rule):
+                if field_name and field_name.startswith('P'):
+                    return True
+                if format_spec and cls._is_photo_rule_segment(format_spec, parser):
+                    return True
+            return False
+
+        return False
+
     def apply_rule_to_path(self, album, photo, only_album_rules=False) -> str:
         path_ls = []
         for rule, parser in self.parser_list:
-            if only_album_rules and not (rule == self.RULE_BASE_DIR or rule.startswith('A')):
-                continue
+            if only_album_rules and parser != self.parse_bd_rule and self._is_photo_rule_segment(rule, parser):
+                break
 
             try:
                 path = parser(album, photo, rule)
@@ -297,6 +313,12 @@ class JmOption:
         return self.download.image.suffix or image.img_file_suffix
 
     def decide_image_save_dir(self, photo: JmPhotoDetail, ensure_exists=True) -> str:
+        """
+        根据 dir_rule 计算章节图片保存目录。
+
+        :param photo: 章节详情对象
+        :param ensure_exists: 为 True 时自动创建不存在的目录；为 False 时仅计算路径，不产生建目录副作用
+        """
         # 使用 self.dir_rule 决定 save_dir
         save_dir = self.dir_rule.decide_image_save_dir(
             photo.from_album,
@@ -308,9 +330,16 @@ class JmOption:
 
         return save_dir
 
-    def decide_image_filepath(self, image: JmImageDetail, consider_custom_suffix=True) -> str:
+    def decide_image_filepath(self, image: JmImageDetail, consider_custom_suffix=True, ensure_exists=True) -> str:
+        """
+        计算单张图片的保存文件路径。
+
+        :param image: 图片详情对象
+        :param consider_custom_suffix: 是否应用 download.image.suffix 自定义格式后缀
+        :param ensure_exists: 为 True 时自动创建保存目录；为 False 时仅计算路径（适合下载前缓存预检），不创建目录
+        """
         # 以此决定保存文件夹、后缀、不包含后缀的文件名
-        save_dir = self.decide_image_save_dir(image.from_photo)
+        save_dir = self.decide_image_save_dir(image.from_photo, ensure_exists=ensure_exists)
         suffix = self.decide_image_suffix(image) if consider_custom_suffix else image.img_file_suffix
         return os.path.join(save_dir, fix_windir_name(self.decide_image_filename(image)) + suffix)
 
@@ -619,75 +648,104 @@ class JmOption:
     def login_with_option_auth(self,
                                impl=None,
                                force: bool = False,
+                               client=None,
                                ):
         """
         使用 option.auth 的账号密码执行同步登录，并将登录态（cookies、user_id）写回 option.auth。
         默认幂等（force=False）：若当前目标端所需的登录态已就绪，则直接跳过网络请求。
+        优先级：若传入 client，则直接使用该 client 执行登录并同步登录态（忽略 impl）；
+        未传入 client 时，按 impl（默认 option.client.impl）新建临时客户端执行登录。
         """
         u = self.auth.get('username')
         p = self.auth.get('password')
         ExceptionTool.require_true(bool(u), '用户名不能为空')
         ExceptionTool.require_true(bool(p), '密码不能为空')
 
-        target_impl = impl or self.client.impl
-        if isinstance(target_impl, type):
-            target_impl = target_impl.client_key
-        is_api = self.client_key_is_given_type(target_impl, JmApiClient)
+        if client is not None:
+            is_api = client.is_api()
+        else:
+            target_impl = impl if impl is not None else self.client.impl
+            if isinstance(target_impl, type):
+                target_impl = target_impl.client_key
+            is_api = self.client_key_is_given_type(target_impl, JmApiClient)
 
         if not force and self._is_auth_logged_in(is_api):
+            self.sync_client_auth(client)
             return None
 
         with self._auth_sync_lock:
             if not force and self._is_auth_logged_in(is_api):
+                self.sync_client_auth(client)
                 return None
-            client = self.new_jm_client(impl=impl)
-            resp = client.login(u, p)
-            # noinspection protected-member
+            login_client = client if client is not None else self.new_jm_client(impl=target_impl, cache=False)
+            resp = login_client.login(u, p)
+            # noinspection PyProtectedMember
             self.update_auth(
-                cookies=dict(client['cookies']),
-                user_id=client._user_id,
+                cookies=dict(login_client['cookies']),
+                user_id=login_client._user_id,
             )
+            self.sync_client_auth(client)
             return resp
 
     async def login_with_option_auth_async(self,
                                            impl=None,
                                            force: bool = False,
+                                           client=None,
                                            ):
         """
         使用 option.auth 的账号密码执行异步登录，并将登录态（cookies、user_id）写回 option.auth。
         默认幂等（force=False）：若当前目标端所需的登录态已就绪，则直接跳过网络请求。
+        优先级：若传入 client，则直接使用该 client 执行登录并保留现有连接池（忽略 impl）；
+        未传入 client 时，按 impl（默认 option.client.impl）新建临时异步客户端并在登录后关闭。
         """
         u = self.auth.get('username')
         p = self.auth.get('password')
         ExceptionTool.require_true(bool(u), '用户名不能为空')
         ExceptionTool.require_true(bool(p), '密码不能为空')
 
-        client = self.new_jm_async_client(impl=impl)
-        is_api = client.is_api()
+        temp_client = None if client is not None else self.new_jm_async_client(impl=impl, cache=False)
+        login_client = client if client is not None else temp_client
+        is_api = login_client.is_api()
 
         if not force and self._is_auth_logged_in(is_api):
+            self.sync_client_auth(client)
             return None
 
         async with self._get_auth_async_lock():
             if not force and self._is_auth_logged_in(is_api):
+                self.sync_client_auth(client)
                 return None
-            async with client:
-                resp = await client.login(u, p)
-                # noinspection unresolved-references
+            try:
+                resp = await login_client.login(u, p)
+                # noinspection PyProtectedMember
                 self.update_auth(
-                    cookies=dict(client['cookies']),
-                    user_id=client._user_id,
+                    cookies=dict(login_client['cookies']),
+                    user_id=login_client._user_id,
                 )
-                return resp
+            finally:
+                if temp_client is not None:
+                    await temp_client.close()
+            self.sync_client_auth(client)
+            return resp
+
+    def sync_client_auth(self, client):
+        """
+        将当前 option.auth（与旧配置 cookies 合并后）同步到指定的同步或异步客户端实例。
+        适用于复用通过 new_jm_client / new_jm_async_client 创建的长驻客户端，无需关闭或重建连接池。
+        """
+        if client is None:
+            return client
+        merged_cookies = self.resolve_auth_cookies()
+        if merged_cookies:
+            client['cookies'] = merged_cookies
+        client._username = self.auth.get('username')
+        client._user_id = self.auth.get('user_id')
+        return client
 
     def _sync_cached_client_auth(self):
         cached_client = self.__dict__.get('__cache_build_jm_client__')
         if cached_client is not None:
-            merged_cookies = self.resolve_auth_cookies()
-            if merged_cookies:
-                cached_client['cookies'] = merged_cookies
-            cached_client._username = self.auth.get('username')
-            cached_client._user_id = self.auth.get('user_id')
+            self.sync_client_auth(cached_client)
 
     def update_auth(self,
                     cookies: Optional[dict] = None,
@@ -804,6 +862,7 @@ class JmOption:
         from .jm_async_client import AbstractAsyncJmClient
         if clazz == AbstractAsyncJmClient or not issubclass(clazz, AsyncJmcomicClient):
             raise NotImplementedError(clazz)
+
         if domain_list is None:
             client = clazz(self, **kwargs)
         else:

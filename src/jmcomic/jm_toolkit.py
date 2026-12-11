@@ -1,4 +1,5 @@
 import os
+import tempfile
 from datetime import datetime
 from html.parser import HTMLParser
 from re import compile
@@ -76,6 +77,12 @@ class JmcomicText:
 
     # 提取接口返回值信息
     pattern_ajax_favorite_msg = compile(r'</button>(.*?)</div>')
+    # 网页端收藏夹管理页面 toastr 提示脚本
+    pattern_html_favorite_toastr = compile(r"""<script>\s*toastr\['(success|error)'\]\("([^"]+)"\)\s*</script>""")
+    # 网页端 AJAX 写接口固定未登录提示关键字
+    HTML_AJAX_ADD_FAVORITE_AUTH_MSG = '您需要登錄到喜愛的圖片'
+    HTML_AJAX_DEL_FAVORITE_AUTH_MSG = '刪除漫畫，請登入'
+    HTML_AJAX_COMMENT_AUTH_MSG = '請登錄評論此影片'
     # 提取api接口返回值里的json，防止返回值里有无关日志导致json解析报错
     pattern_api_response_json_object = compile(r'\{[\s\S]*?}')
 
@@ -167,6 +174,32 @@ class JmcomicText:
         )
 
     parse_html_daily_id = parse_daily_id
+
+    @classmethod
+    def parse_ajax_alert_msg(cls, raw_msg) -> Any:
+        """
+        解码并剥离网页端 AJAX 返回的 Bootstrap alert HTML 外壳，提取纯文本提示。
+        若输入非字符串则原样返回。
+        """
+        if not isinstance(raw_msg, str):
+            return raw_msg
+        parsed = parse_unicode_escape_text(raw_msg)
+        return PatternTool.match_or_default(parsed, cls.pattern_ajax_favorite_msg, parsed)
+
+    @classmethod
+    def parse_html_favorite_toastr(cls, html: str) -> Tuple[Optional[str], bool]:
+        """
+        解析网页端收藏夹管理页面中的 toastr 提示脚本，返回 (error_msg, has_success)。
+        """
+        matches = cls.pattern_html_favorite_toastr.findall(html)
+        for kind, msg in matches:
+            if kind == 'error':
+                return msg, False
+        has_success = any(
+            kind == 'success' and not msg.startswith('Welcome ')
+            for kind, msg in matches
+        )
+        return None, has_success
 
     @classmethod
     def reflect_new_instance(cls, html: str, cls_field_prefix: str, clazz: type):
@@ -1116,54 +1149,96 @@ class JmApiAdaptTool:
 class JmImageTool:
 
     @classmethod
+    def _atomic_save(cls, filepath: str, content: Optional[bytes] = None, image: Optional[Image.Image] = None):
+        dirpath = os.path.dirname(filepath) or '.'
+        ext = get_file_suffix(filepath)
+        tmp_path = None
+        try:
+            with tempfile.NamedTemporaryFile(
+                dir=dirpath,
+                prefix='.jm_tmp_',
+                suffix=ext,
+                delete=False,
+            ) as tmp_file:
+                tmp_path = tmp_file.name
+                if content is not None:
+                    tmp_file.write(content)
+            if image is not None:
+                # Windows 下必须先关闭临时文件句柄再交由 PIL 按路径写入
+                image.save(tmp_path)
+            os.replace(tmp_path, filepath)
+        except BaseException:
+            if tmp_path is not None:
+                try:
+                    os.remove(tmp_path)
+                except OSError:
+                    pass
+            raise
+
+    @classmethod
+    def save_image_bytes(cls, content: bytes, filepath: str, need_convert=True):
+        """
+        将图片原始字节保存到文件。
+        当 need_convert=False 时直接落盘，跳过 PIL 解析；
+        当 need_convert=True 时经 PIL 解析并按目标后缀转换后保存，显式关闭临时 Image。
+        """
+        if need_convert is False:
+            mkdir_if_not_exists(os.path.dirname(filepath))
+            if JmModuleConfig.FLAG_ATOMIC_SAVE_IMAGE:
+                cls._atomic_save(filepath, content=content)
+            else:
+                with open(filepath, 'wb') as f:
+                    f.write(content)
+        else:
+            img = cls.open_image(content)
+            try:
+                cls.save_image(img, filepath)
+            finally:
+                img.close()
+
+    @classmethod
     def save_resp_img(cls, resp: Any, filepath: str, need_convert=True):
         """
         接收HTTP响应对象，将其保存到图片文件.
-        如果需要改变图片的文件格式，比如 .jpg → .png，则需要指定参数 neet_convert=True.
+        如果需要改变图片的文件格式，比如 .jpg → .png，则需要指定参数 need_convert=True.
         如果不需要改变图片的文件格式，使用 need_convert=False，可以跳过PIL解析图片，效率更高.
 
         :param resp: JmImageResp
         :param filepath: 图片文件路径
         :param need_convert: 是否转换图片
         """
-        if need_convert is False:
-            cls.save_directly(resp, filepath)
-        else:
-            cls.save_image(cls.open_image(resp.content), filepath)
+        return cls.save_image_bytes(resp.content, filepath, need_convert)
 
     @classmethod
-    def save_image(cls, image: Image, filepath: str):
+    def save_image(cls, image: Image.Image, filepath: str):
         """
         保存图片
 
         :param image: PIL.Image对象
         :param filepath: 保存文件路径
         """
-        image.save(filepath)
+        mkdir_if_not_exists(os.path.dirname(filepath))
+        if JmModuleConfig.FLAG_ATOMIC_SAVE_IMAGE:
+            cls._atomic_save(filepath, image=image)
+        else:
+            image.save(filepath)
 
     @classmethod
     def save_directly(cls, resp, filepath):
-        mkdir_if_not_exists(os.path.dirname(filepath))
-        with open(filepath, 'wb') as f:
-            f.write(resp.content)
+        return cls.save_image_bytes(resp.content, filepath, need_convert=False)
 
     @classmethod
-    def decode_and_save(cls,
-                        num: int,
-                        img_src: Image,
-                        decoded_save_path: str
-                        ) -> None:
+    def decode_image(cls,
+                     num: int,
+                     img_src: Image.Image,
+                     ) -> Image.Image:
         """
-        解密图片并保存
-        :param num: 分割数，可以用 cls.calculate_segmentation_num 计算
+        在内存中解密图片并返回 PIL.Image 对象（不落盘）。
+        :param num: 分割数，可以用 cls.get_num / cls.get_num_by_url 计算；为 0 时直接返回原图
         :param img_src: 原始图片
-        :param decoded_save_path: 解密图片的保存路径
         """
-
-        # 无需解密，直接保存
         if num == 0:
-            cls.save_image(img_src, decoded_save_path)
-            return
+            return img_src
 
         import math
         w, h = img_src.size
@@ -1192,14 +1267,26 @@ class JmImageTool:
                 )
             )
 
-            # save every step result
-            # cls.save_image(img_decode, change_file_name(
-            #     decoded_save_path,
-            #     f'{of_file_name(decoded_save_path, trim_suffix=True)}_{i}{of_file_suffix(decoded_save_path)}'
-            # ))
+        return img_decode
 
-        # 保存到新的解密文件
-        cls.save_image(img_decode, decoded_save_path)
+    @classmethod
+    def decode_and_save(cls,
+                        num: int,
+                        img_src: Image.Image,
+                        decoded_save_path: str
+                        ) -> None:
+        """
+        解密图片并保存
+        :param num: 分割数，可以用 cls.get_num / cls.get_num_by_url 计算
+        :param img_src: 原始图片
+        :param decoded_save_path: 解密图片的保存路径
+        """
+        img_decode = cls.decode_image(num, img_src)
+        try:
+            cls.save_image(img_decode, decoded_save_path)
+        finally:
+            if img_decode is not img_src:
+                img_decode.close()
 
     @classmethod
     def open_image(cls, fp: Union[str, bytes]):
@@ -1234,12 +1321,14 @@ class JmImageTool:
     @classmethod
     def get_num_by_url(cls, scramble_id, url) -> int:
         """
-        获得图片分割数
+        获得图片分割数；自动兼容带查询参数的 URL，动图（.gif）直接返回 0。
         """
+        if get_file_suffix(url).lower() == '.gif':
+            return 0
         return cls.get_num(
             scramble_id,
             aid=JmcomicText.parse_to_jm_id(url),
-            filename=of_file_name(url, True),
+            filename=get_file_name(url, True),
         )
 
     @classmethod

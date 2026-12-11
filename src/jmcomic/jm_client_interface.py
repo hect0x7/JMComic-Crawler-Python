@@ -58,6 +58,37 @@ class JmImageResp(JmResp):
             msg += f'，响应数据为空'
         return msg
 
+    def _decode_num(self,
+                    scramble_id=None,
+                    decode_image=True,
+                    img_url=None,
+                    ) -> int:
+        """
+        计算图片条带分割数（0 表示无需解密）。
+        """
+        if decode_image is False or scramble_id is None:
+            return 0
+        return JmImageTool.get_num_by_url(scramble_id, img_url or self.url)
+
+    def to_decoded_image(self,
+                         scramble_id=None,
+                         decode_image=True,
+                         img_url=None,
+                         ) -> Image.Image:
+        """
+        在内存中解码图片并返回 PIL.Image 对象（不落盘）。
+        与 transfer_to 对称：自动剥离 URL 查询参数、跳过免解密图片（如 .gif、num == 0 或未提供 scramble_id）。
+        """
+        num = self._decode_num(scramble_id, decode_image, img_url)
+        img_src = JmImageTool.open_image(self.content)
+        if num == 0:
+            return img_src
+
+        try:
+            return JmImageTool.decode_image(num, img_src)
+        finally:
+            img_src.close()
+
     def transfer_to(self,
                     path,
                     scramble_id,
@@ -65,12 +96,10 @@ class JmImageResp(JmResp):
                     img_url=None,
                     ):
         img_url = img_url or self.url
-        index = img_url.find("?")
-        if index != -1:
-            img_url = img_url[0:index]
+        num = self._decode_num(scramble_id, decode_image, img_url)
 
-        if decode_image is False or scramble_id is None:
-            # 不解密图片，直接保存文件
+        if num == 0:
+            # 不解密图片，直接保存文件（后缀一致时跳过 PIL）
             JmImageTool.save_resp_img(
                 self,
                 path,
@@ -78,11 +107,11 @@ class JmImageResp(JmResp):
             )
         else:
             # 解密图片并保存文件
-            JmImageTool.decode_and_save(
-                JmImageTool.get_num_by_url(scramble_id, img_url),
-                JmImageTool.open_image(self.content),
-                path,
-            )
+            img_src = JmImageTool.open_image(self.content)
+            try:
+                JmImageTool.decode_and_save(num, img_src, path)
+            finally:
+                img_src.close()
 
 
 class JmJsonResp(JmResp):
@@ -133,6 +162,42 @@ class JmApiResp(JmJsonResp):
         return super().is_success and self.json()['code'] == 200
 
     @property
+    def is_auth_expired(self) -> bool:
+        """
+        判断是否为移动端明确返回的会话失效响应：
+        HTTP 401 或外层 code == 401，且加密 data 解密后为 {"type": "auth_fail"}。
+        账号密码错误登录返回 HTTP 401 + data == []，不会误判为会话失效。
+        """
+        try:
+            json_data = self.json()
+        except Exception:
+            return False
+
+        if self.http_code != 401 and json_data.get('code') != 401:
+            return False
+
+        data = json_data.get('data')
+        if not isinstance(data, str) or not data:
+            return False
+
+        try:
+            decoded = json.loads(self.decoded_data)
+        except Exception:
+            return False
+
+        return isinstance(decoded, dict) and decoded.get('type') == 'auth_fail'
+
+    def require_success(self):
+        if self.is_auth_expired:
+            err_msg = self.json().get('errorMsg') or '未登录或登录状态已失效'
+            ExceptionTool.raises_resp(
+                f'未登录或登录状态已失效: {err_msg}',
+                self,
+                AuthExpiredException,
+            )
+        super().require_success()
+
+    @property
     @field_cache()
     def decoded_data(self) -> str:
         return JmCryptoTool.decode_resp_data(self.encoded_data, self.ts)
@@ -143,9 +208,9 @@ class JmApiResp(JmJsonResp):
 
     def require_have_data(self):
         data = self.encoded_data
-        if data is None:
+        if data is None or data == '':
             ExceptionTool.raises_resp(f'响应数据为空: {self.text}', self)
-        if isinstance(data, list) and len(data) == 0 and self.json().get('errorMsg', None):
+        if not isinstance(data, str):
             ExceptionTool.raises_resp(f'data返回值异常: {self.text}', self)
 
     @property
@@ -162,11 +227,25 @@ class JmApiResp(JmJsonResp):
 
 
 # album-comment
-class JmAlbumCommentResp(JmJsonResp):
+class JmAlbumCommentResp(JmResp):
+    """
+    评论提交/回复响应类（网页端与移动端统一返回）。
+    """
 
-    @property
-    def is_success(self) -> bool:
-        return super().is_success and self.json()['err'] is False
+    def __init__(self, resp, cid=None, msg: str = '', raw_data: dict = None):
+        super().__init__(resp)
+        self.cid = cid
+        self.msg: str = msg
+        self.raw_data: dict = raw_data or {}
+
+    def json(self) -> Dict:
+        return self.raw_data
+
+    def model(self) -> AdvancedDict:
+        return AdvancedDict(self.raw_data)
+
+    def __repr__(self):
+        return f'<JmAlbumCommentResp cid={self.cid!r} msg={self.msg!r}>'
 
 
 class JmDailyCheckinResp(JmResp):
@@ -264,13 +343,13 @@ class JmUserClient:
                       **kwargs,
                       ) -> JmAlbumCommentResp:
         """
-        评论漫画/评论回复
+        评论漫画/评论回复（网页端与移动端统一返回 JmAlbumCommentResp）
         :param video_id: album_id/photo_id
         :param comment: 评论内容
-        :param status: 是否 "有劇透"
+        :param status: 是否 "有劇透"（网页端参数，移动端忽略）
         :param comment_id: 被回复评论的id
-        :param originator:
-        :returns: JmAcResp 对象
+        :param originator: 网页端参数，移动端忽略
+        :returns: JmAlbumCommentResp 对象
         """
         raise NotImplementedError
 
@@ -372,6 +451,40 @@ class JmUserClient:
                               ):
         """
         从收藏夹移除漫画
+        """
+        raise NotImplementedError
+
+    def create_favorite_folder(self, folder_name: str, username: str = ''):
+        """
+        新建收藏夹（网页端与移动端均支持）
+        :param folder_name: 收藏夹名称
+        :param username: 网页端用户名，已登录可省略；移动端忽略
+        """
+        raise NotImplementedError
+
+    def rename_favorite_folder(self, folder_id, folder_name: str, username: str = ''):
+        """
+        重命名收藏夹（网页端与移动端均支持）
+        :param folder_id: 收藏夹 FID
+        :param folder_name: 新的收藏夹名称
+        :param username: 网页端用户名，已登录可省略；移动端忽略
+        """
+        raise NotImplementedError
+
+    def delete_favorite_folder(self, folder_id, username: str = ''):
+        """
+        删除收藏夹（网页端与移动端均支持，要求收藏夹内无漫画）
+        :param folder_id: 收藏夹 FID
+        :param username: 网页端用户名，已登录可省略；移动端忽略
+        """
+        raise NotImplementedError
+
+    def move_favorite_album(self, album_id, folder_id, username: str = ''):
+        """
+        将已收藏的漫画移动到指定收藏夹（网页端与移动端均支持）
+        :param album_id: 本子 ID（支持数字、数字字符串或 JM 前缀）
+        :param folder_id: 目标收藏夹真实 FID（服务端不支持 '0'）
+        :param username: 网页端用户名，已登录可省略；移动端忽略
         """
         raise NotImplementedError
 
@@ -487,19 +600,46 @@ class JmImageClient:
             decode_image=decode_image,
         )
 
+    def get_decoded_image(self,
+                          img_url: str,
+                          scramble_id: Optional[int] = None,
+                          decode_image: bool = True,
+                          ) -> Image.Image:
+        """
+        获取 JM 图片并在内存中解码，直接返回 PIL.Image 对象（不落盘）。
+        :param img_url: 图片 url
+        :param scramble_id: 图片所在 photo 的 scramble_id；传 None 或 decode_image=False 时跳过反混淆
+        :param decode_image: 是否执行条带反混淆
+        """
+        resp = self.get_jm_image(img_url)
+        resp.require_success()
+        return resp.to_decoded_image(
+            scramble_id=scramble_id,
+            decode_image=decode_image,
+            img_url=img_url,
+        )
+
+    def get_decoded_image_by_detail(self,
+                                    image: JmImageDetail,
+                                    decode_image: bool = True,
+                                    ) -> Image.Image:
+        """
+        根据 JmImageDetail 获取并在内存中解码图片，直接返回 PIL.Image 对象（不落盘）。
+        """
+        scramble_id = int(image.scramble_id) if image.scramble_id is not None else None
+        return self.get_decoded_image(
+            image.download_url,
+            scramble_id=scramble_id,
+            decode_image=decode_image,
+        )
+
     def get_jm_image(self, img_url) -> JmImageResp:
         raise NotImplementedError
 
     @classmethod
     def img_is_not_need_to_decode(cls, data_original: str, _resp) -> bool:
         # https://cdn-msp2.18comic.vip/media/photos/498976/00027.gif?v=1697541064
-        query_params_index = data_original.find('?')
-
-        if query_params_index != -1:
-            data_original = data_original[:query_params_index]
-
-        # https://cdn-msp2.18comic.vip/media/photos/498976/00027.gif
-        return data_original.endswith('.gif')
+        return get_file_suffix(data_original).lower() == '.gif'
 
     def download_album_cover(self, album_id, save_path: str, size: str = ''):
         self.download_image(
@@ -1172,6 +1312,22 @@ class AsyncJmcomicClient:
     async def delete_favorite_album(self, album_id, folder_id='0', rollback_when_mismatch: bool = True):
         raise NotImplementedError
 
+    async def create_favorite_folder(self, folder_name: str, username: str = ''):
+        """新建收藏夹（网页端与移动端均支持）"""
+        raise NotImplementedError
+
+    async def rename_favorite_folder(self, folder_id, folder_name: str, username: str = ''):
+        """重命名收藏夹（网页端与移动端均支持）"""
+        raise NotImplementedError
+
+    async def delete_favorite_folder(self, folder_id, username: str = ''):
+        """删除收藏夹（网页端与移动端均支持，要求收藏夹内无漫画）"""
+        raise NotImplementedError
+
+    async def move_favorite_album(self, album_id, folder_id, username: str = ''):
+        """将已收藏的漫画移动到指定收藏夹（网页端与移动端均支持，目标需为真实 FID）"""
+        raise NotImplementedError
+
     async def get_daily(self,
                         user_id: str | None = None,
                         daily_id: str | None = None,
@@ -1355,14 +1511,10 @@ class AsyncJmcomicClient:
     async def get_jm_image(self, img_url) -> JmImageResp:
         raise NotImplementedError
 
-    async def download_album_cover(self, album_id, save_path: str, size: str = '', decode_executor=None):
+    async def _run_in_decode_executor(self, func, *args, decode_executor=None):
         import asyncio
         from .jm_runtime import JmAsyncRuntime, JmRuntime
         from .jm_task_context import JTC, bind_jm_task_context
-
-        img_url = JmcomicText.get_album_cover_url(album_id, size=size)
-        resp = await self.get_jm_image(img_url)
-        resp.require_success()
 
         if decode_executor is None:
             runtime = JTC.get_runtime()
@@ -1370,15 +1522,8 @@ class AsyncJmcomicClient:
                 decode_executor = runtime.executor(JmRuntime.LEVEL_DECODE)
 
         loop = asyncio.get_running_loop()
-        worker = bind_jm_task_context(resp.transfer_to)
-        future = loop.run_in_executor(
-            decode_executor,
-            worker,
-            save_path,
-            None,
-            False,
-            img_url,
-        )
+        worker = bind_jm_task_context(func)
+        future = loop.run_in_executor(decode_executor, worker, *args)
         try:
             return await asyncio.shield(future)
         except asyncio.CancelledError:
@@ -1387,3 +1532,52 @@ class AsyncJmcomicClient:
             except BaseException:
                 pass
             raise
+
+    async def get_decoded_image(self,
+                                img_url: str,
+                                scramble_id: Optional[int] = None,
+                                decode_image: bool = True,
+                                decode_executor=None,
+                                ) -> Image.Image:
+        """
+        异步获取 JM 图片并在内存中解码，直接返回 PIL.Image 对象（不落盘）。
+        解码阶段在线程池中执行，避免阻塞事件循环。
+        """
+        resp = await self.get_jm_image(img_url)
+        resp.require_success()
+        return await self._run_in_decode_executor(
+            resp.to_decoded_image,
+            scramble_id,
+            decode_image,
+            img_url,
+            decode_executor=decode_executor,
+        )
+
+    async def get_decoded_image_by_detail(self,
+                                          image: JmImageDetail,
+                                          decode_image: bool = True,
+                                          decode_executor=None,
+                                          ) -> Image.Image:
+        """
+        异步根据 JmImageDetail 获取并在内存中解码图片，直接返回 PIL.Image 对象（不落盘）。
+        """
+        scramble_id = int(image.scramble_id) if image.scramble_id is not None else None
+        return await self.get_decoded_image(
+            image.download_url,
+            scramble_id=scramble_id,
+            decode_image=decode_image,
+            decode_executor=decode_executor,
+        )
+
+    async def download_album_cover(self, album_id, save_path: str, size: str = '', decode_executor=None):
+        img_url = JmcomicText.get_album_cover_url(album_id, size=size)
+        resp = await self.get_jm_image(img_url)
+        resp.require_success()
+        return await self._run_in_decode_executor(
+            resp.transfer_to,
+            save_path,
+            None,
+            False,
+            img_url,
+            decode_executor=decode_executor,
+        )

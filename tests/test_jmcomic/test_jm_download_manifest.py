@@ -145,9 +145,9 @@ class ContractAsyncClient:
     async def check_photo(self, _photo):
         return None
 
-    async def get_jm_image(self, _url):
+    async def get_jm_image(self, url):
         self.image_download_count += 1
-        return SimpleNamespace(content=b'image')
+        return JmImageResp(SimpleNamespace(status_code=200, content=b'image', text='', url=url))
 
 
 class ContractAsyncDownloader(JmAsyncDownloader):

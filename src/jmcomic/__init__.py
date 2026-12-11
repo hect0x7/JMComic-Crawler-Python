@@ -2,12 +2,12 @@
 # 被依赖方 <--- 使用方
 # config <--- entity <--- toolkit <--- client <--- option <--- downloader
 
-__version__ = '2.7.14'
+__version__ = '2.7.15'
 
 from .api import *
 from .jm_async_client import AbstractAsyncJmClient, AsyncJmHtmlClient, AsyncJmApiClient
 from .jm_async_downloader import JmAsyncDownloader
-from .jm_exception import DownloadCancelledException
+from .jm_exception import AuthExpiredException, DownloadCancelledException
 from .jm_feature import *
 from .jm_plugin import *
 from .jm_runtime import *
