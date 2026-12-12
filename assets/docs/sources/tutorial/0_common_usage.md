@@ -490,11 +490,7 @@ profile: dict = client.get_user_profile()
 
 禁漫的排行榜就是分类的一种形式
 
-`categories_filter` 在网页端和移动端都可以传入 `sub_category` 筛选副分类。
-
-> `JmMagicConstants.SUB_NO_MOSAIC`（`no_mosaic`）对应「禁漫去码」。在官方 APP 2.1.15 中，同人、单本和短篇分类加上此条件后，首页结果仍与主分类相同。需要按「禁漫去码」筛选时，建议使用网页端（`impl='html'`）。
-
-下面演示如何调用分类接口。
+下面演示调用分类api
 
 ```python
 from jmcomic import *

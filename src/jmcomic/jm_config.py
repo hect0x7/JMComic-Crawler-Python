@@ -116,7 +116,7 @@ class JmMagicConstants:
     # 副分类
     SUB_CHINESE = 'chinese'  # 汉化，通用副分类
     SUB_JAPANESE = 'japanese'  # 日语，通用副分类
-    SUB_NO_MOSAIC = 'no_mosaic'  # 禁漫去码，通用副分类
+    SUB_NO_MOSAIC = 'no_mosaic'  # 禁漫去码，APP 2.1.15 可能返回主分类结果
     SUB_COLORING = 'coloring'  # 禁漫上色，通用副分类
 
     # 其他类（CATEGORY_ANOTHER）的副分类
