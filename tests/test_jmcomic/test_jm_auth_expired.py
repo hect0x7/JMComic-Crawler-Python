@@ -3,6 +3,8 @@ import base64
 import hashlib
 import json
 import unittest
+from contextlib import contextmanager
+from unittest.mock import patch
 from urllib.parse import urlsplit
 
 from Crypto.Cipher import AES
@@ -25,11 +27,11 @@ from jmcomic.jm_async_client import AsyncJmApiClient, AsyncJmHtmlClient
 from test_jmcomic import http_response
 
 
-def _encrypt_api_data(payload: dict, ts: int) -> str:
+def _encrypt_api_data(payload: dict, ts: int | str, secret: str = JmMagicConstants.APP_DATA_SECRET) -> str:
     raw = json.dumps(payload, ensure_ascii=False).encode('utf-8')
     pad = 16 - (len(raw) % 16)
     raw += bytes([pad]) * pad
-    key = hashlib.md5(f'{ts}{JmMagicConstants.APP_DATA_SECRET}'.encode('utf-8')).hexdigest().encode('utf-8')
+    key = hashlib.md5(f'{ts}{secret}'.encode('utf-8')).hexdigest().encode('utf-8')
     return base64.b64encode(AES.new(key, AES.MODE_ECB).encrypt(raw)).decode('ascii')
 
 
@@ -379,8 +381,6 @@ class TestAuthExpiredAndEmptyData(unittest.TestCase):
             Postmans.impl_clazz_dict.pop('test_custom_postman', None)
 
     def test_sync_client_auth_and_login_with_option_auth_refresh_existing_clients(self):
-        from unittest.mock import patch
-
         # 1. 同步独立客户端：传入 client 时直接使用该 client 登录（优先于 impl，保留自定义域名）
         opt = JmOption.construct({
             'auth': {'username': 'sync_u', 'password': 'sync_p', 'cookies': {'AVS': 'old_avs'}},
@@ -461,7 +461,9 @@ class TestAuthExpiredAndEmptyData(unittest.TestCase):
             self.assertIsNone(asyncio.run(async_opt.login_with_option_auth_async(impl='api', force=False)))
             self.assertEqual(len(async_login_clients), 1)
 
-    def test_session_postman_and_async_session_discard_cookies_loopback(self):
+    @staticmethod
+    @contextmanager
+    def _loopback_server(body=b'ok'):
         import threading
         from http.server import BaseHTTPRequestHandler, HTTPServer
 
@@ -472,6 +474,7 @@ class TestAuthExpiredAndEmptyData(unittest.TestCase):
                 received.append({
                     'path': self.path,
                     'cookie': self.headers.get('Cookie', ''),
+                    'authorization': self.headers.get('Authorization'),
                     'x_init': self.headers.get('X-Init'),
                     'x_dyn': self.headers.get('X-Dyn'),
                 })
@@ -480,7 +483,7 @@ class TestAuthExpiredAndEmptyData(unittest.TestCase):
                     self.send_header('Set-Cookie', 'AVS=server_pushed; Path=/')
                 self.send_header('Content-Type', 'text/plain')
                 self.end_headers()
-                self.wfile.write(b'ok')
+                self.wfile.write(body)
 
             def log_message(self, format, *args):
                 pass
@@ -491,6 +494,39 @@ class TestAuthExpiredAndEmptyData(unittest.TestCase):
         thread.start()
         base = f'http://127.0.0.1:{port}'
         try:
+            yield base, received
+        finally:
+            server.shutdown()
+            server.server_close()
+
+    def test_api_domain_config_omits_session_credentials(self):
+        domains = ['api.example.com']
+        body = _encrypt_api_data({'Server': domains}, '', JmMagicConstants.API_DOMAIN_SERVER_SECRET)
+        option = JmOption.construct({'client': {'impl': 'api'}, 'auth': {'cookies': {'AVS': 'test'}}})
+        headers = {'Authorization': 'Bearer test'}
+
+        async def check_async(base):
+            async with option.new_jm_async_client(headers={**headers, 'Cookie': 'AVS=test'}) as client:
+                self.assertEqual(client.get_domain_list(), domains)
+                await client._session.get(f'{base}/check')
+
+        with self._loopback_server(body.encode()) as (base, received), patch.multiple(
+            JmModuleConfig, FLAG_API_CLIENT_AUTO_UPDATE_DOMAIN=True, DOMAIN_API_UPDATED_LIST=None,
+            API_URL_DOMAIN_SERVER_LIST=[f'{base}/domains'],
+        ), patch.object(AsyncJmApiClient, '_has_setup_domain', False):
+            client = option.new_jm_client(headers=headers)
+            self.assertEqual(client.get_domain_list(), domains)
+            client.postman.get(f'{base}/check')
+            JmModuleConfig.DOMAIN_API_UPDATED_LIST = None
+            asyncio.run(check_async(base))
+
+        self.assertEqual(
+            [(r['path'], r['cookie'], r['authorization']) for r in received],
+            [('/domains', '', None), ('/check', 'AVS=test', 'Bearer test')] * 2,
+        )
+
+    def test_session_postman_and_async_session_discard_cookies_loopback(self):
+        with self._loopback_server() as (base, received):
             # 1. CurlCffiSessionPostman: discard_cookies=True，jar 始终为空，动态修改 cookies/headers 立即生效
             sp = CurlCffiSessionPostman({
                 'headers': {'X-Init': 'v1'},
@@ -521,7 +557,7 @@ class TestAuthExpiredAndEmptyData(unittest.TestCase):
             async def _run_async_loopback():
                 acli = AsyncJmHtmlClient(
                     option=JmOption.default(),
-                    domain_list=[f'127.0.0.1:{port}'],
+                    domain_list=[urlsplit(base).netloc],
                     retry_times=0,
                 )
                 acli['cookies'] = {'k': 'async1'}
@@ -545,9 +581,6 @@ class TestAuthExpiredAndEmptyData(unittest.TestCase):
                     await acli.close()
 
             asyncio.run(_run_async_loopback())
-        finally:
-            server.shutdown()
-            server.server_close()
 
     def test_stateless_login_strips_avs_only_per_request_and_rejects_missing_avs(self):
         # 1. 同步 API：单次请求不含 AVS、请求期间不改共享 cookies；缺 s 抛异常且保留旧 cookies；成功则合并写入

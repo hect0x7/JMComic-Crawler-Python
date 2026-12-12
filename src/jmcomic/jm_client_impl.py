@@ -2037,7 +2037,8 @@ class JmApiClient(AbstractJmClient):
     client_update_domain_lock = Lock()
 
     def req_api_domain_server(self, url):
-        resp = self.postman.get(url)
+        # 公共域名配置请求不继承 Postman 中的登录 Cookie 和请求头。
+        resp = self.postman.get(url, cookies={}, headers={})
         text: str = resp.text
         # 去掉开头非ascii字符
         while text and not text[0].isascii():

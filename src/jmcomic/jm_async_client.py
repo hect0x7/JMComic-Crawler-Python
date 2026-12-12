@@ -1613,8 +1613,9 @@ class AsyncJmApiClient(AbstractAsyncJmClient):
         await self._ensure_session()
         for url in JmModuleConfig.API_URL_DOMAIN_SERVER_LIST:
             try:
+                # AsyncSession 会合并默认请求头，用 None 仅对本次配置请求移除认证信息。
                 # noinspection PyUnresolvedReferences
-                resp = await self._session.get(url, timeout=10)
+                resp = await self._session.get(url, timeout=10, headers={'Cookie': None, 'Authorization': None})
                 text = resp.text
                 while text and not text[0].isascii():
                     text = text[1:]
