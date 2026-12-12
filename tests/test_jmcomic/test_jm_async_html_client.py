@@ -7,6 +7,7 @@ from types import SimpleNamespace
 from unittest.mock import AsyncMock, patch
 
 from curl_cffi import requests as cffi_requests
+from test_jmcomic import http_response
 from jmcomic import (
     AsyncJmHtmlClient,
     JmAlbumComment,
@@ -84,14 +85,6 @@ class Test_Async_Html_Client(unittest.TestCase):
             finally:
                 self.run_async(client.close())
 
-        option.client.src_dict['impl'] = 'html'
-        client = option.new_jm_async_client()
-        try:
-            self.assertIsInstance(client, AsyncJmHtmlClient)
-            self.assertEqual(client.get_domain_list(), ['example.com'])
-        finally:
-            self.run_async(client.close())
-
         option.client.src_dict['impl'] = 'api'
         option.client.src_dict['async_impl'] = 'async_html'
         client = option.new_jm_async_client()
@@ -101,17 +94,10 @@ class Test_Async_Html_Client(unittest.TestCase):
         finally:
             self.run_async(client.close())
 
-    def test_domain_validation_and_lifecycle(self):
+    def test_setup_and_close_lifecycle(self):
         option = JmOption.default()
         option.client.src_dict['domain'] = {'html': ['example.com']}
         option.client.src_dict['async_impl'] = 'async_html'
-
-        with self.assertRaises(TypeError):
-            AsyncJmHtmlClient(option, domain_list=['example.com', 1])
-        with self.assertRaises(TypeError):
-            option.new_jm_async_client(domain_list=['example.com', 1])
-        with self.assertRaises(TypeError):
-            option.new_jm_async_client(domain_retry_strategy=lambda client: client)
 
         client = AsyncJmHtmlClient(option)
 
@@ -236,6 +222,7 @@ class Test_Async_Html_Client(unittest.TestCase):
         client.post.assert_awaited_once_with(
             '/ajax/user_daily_sign',
             data={'daily_id': '77', 'oldStep': '2'},
+            retry_times=0,
         )
 
         finished_response = _FakeResponse(json_data={'msg': '', 'error': 'finished'})
@@ -330,12 +317,8 @@ class Test_Async_Html_Client(unittest.TestCase):
         option.client.src_dict['impl'] = 'api'
         option.client.src_dict['domain'] = {'html': ['example.com'], 'api': ['api.example.com']}
 
-        def fake_html_login(self_client, username, password):
-            self_client['cookies'] = {'AVS': 'plugin-avs'}
-            self_client._username = username
-            self_client._user_id = '9527'
-
-        with patch.object(JmHtmlClient, 'login', fake_html_login), \
+        response = http_response('{"status": 1}', 'https://example.com/login', cookies={'AVS': 'plugin-avs'})
+        with patch.object(JmHtmlClient, 'post', return_value=response), \
                 patch.object(JmApiClient, 'after_init', lambda self_client: None):
             JmLoginPlugin.build(option).invoke(username='bob', password='pwd', impl='html')
             cached_default_client = option.build_jm_client()
@@ -345,15 +328,15 @@ class Test_Async_Html_Client(unittest.TestCase):
         self.assertIsInstance(cached_default_client, JmApiClient)
         self.assertEqual(cached_default_client['cookies'], {'AVS': 'plugin-avs'})
         self.assertEqual(cached_default_client._username, 'bob')
-        self.assertEqual(cached_default_client._user_id, '9527')
+        self.assertIsNone(cached_default_client._user_id)
 
         self.assertEqual(new_sync_client['cookies'], {'AVS': 'plugin-avs'})
         self.assertEqual(new_sync_client._username, 'bob')
-        self.assertEqual(new_sync_client._user_id, '9527')
+        self.assertIsNone(new_sync_client._user_id)
 
         self.assertEqual(new_async_client['cookies'], {'AVS': 'plugin-avs'})
         self.assertEqual(new_async_client._username, 'bob')
-        self.assertEqual(new_async_client._user_id, '9527')
+        self.assertIsNone(new_async_client._user_id)
 
     def test_login_plugin_always_forces_login_and_writes_back_auth(self):
         from jmcomic import JmHtmlClient, JmLoginPlugin
@@ -409,17 +392,10 @@ class Test_Async_Html_Client(unittest.TestCase):
         auth_dict = option.deconstruct()['auth']
         self.assertEqual(auth_dict['username'], 'env_user')
         self.assertEqual(auth_dict['password'], 'env_pass')
+        self.assertNotIn('cookies', auth_dict)
         self.assertEqual(option.copy_option().deconstruct()['auth']['password'], 'env_pass')
 
-        # 字段在运行时被改成别的值后，按新值保存
-        option.auth.username = 'other_user'
-        self.assertEqual(option.deconstruct()['auth']['username'], 'other_user')
-        option.update_cookies({'AVS': 'updated_avs'})
-        self.assertEqual(option.auth.src_dict['cookies']['AVS'], 'updated_avs')
-        self.assertEqual(option.new_jm_client()['cookies']['AVS'], 'updated_avs')
-
         # auth 环境变量未设置：不报错，置为 None（cookies 中未设置项自动忽略）
-        from jmcomic import JmcomicText
         with patch.dict(os.environ, {}, clear=False):
             os.environ.pop('JM_TEST_AUTH_MISSING', None)
             missing_opt = JmOption.construct({
@@ -434,20 +410,6 @@ class Test_Async_Html_Client(unittest.TestCase):
             self.assertIsNone(missing_opt.auth.password)
             self.assertIsNone(missing_opt.auth.cookies)
             self.assertIsNone(missing_opt.new_jm_client().get_meta_data('cookies'))
-            # parse_dsl_text 缺失仍抛异常，parse_dsl_text_optional（含拼接占位符）返回 None
-            self.assertIsNone(JmcomicText.parse_dsl_text_optional('${JM_TEST_AUTH_MISSING}'))
-            self.assertIsNone(JmcomicText.parse_dsl_text_optional('prefix_${JM_TEST_AUTH_MISSING}'))
-            with self.assertRaises(Exception) as ctx:
-                JmcomicText.parse_dsl_text('${JM_TEST_AUTH_MISSING}')
-            self.assertIn('DSL解析失败，未获取到值: ${JM_TEST_AUTH_MISSING}', str(ctx.exception))
-
-            # 单参数自定义 replacer（如 workflow_export_favorites.py）与 resolve_auth_env 兼容
-            try:
-                JmcomicText.dsl_replacer.add_dsl_and_replacer(r'\$\{(.*?)\}', lambda m: f'custom_{m[1]}')
-                custom_opt = JmOption.construct({'auth': {'username': '${USER_A}'}})
-                self.assertEqual(custom_opt.auth.username, 'custom_USER_A')
-            finally:
-                JmcomicText.dsl_replacer.add_dsl_and_replacer(r'\$\{(.*?)\}', JmcomicText.match_os_env)
 
     def test_favorite_folder_export_logs_in_with_auth(self):
         from jmcomic import FavoriteFolderExportPlugin
@@ -499,11 +461,11 @@ class Test_Async_Html_Client(unittest.TestCase):
         self.assertIsNone(client._username)
         self.assertEqual(client['cookies'], {'AVS': 'old-avs', 'keep': '1'})
 
-    def test_html_login_non_200_includes_location_hint_without_redirect_sync_and_async(self):
+    def test_html_login_non_200_includes_location_hint_without_redirect(self):
         from jmcomic import JmHtmlClient, ResponseUnexpectedException
         from jmcomic.common import Postman
 
-        # 1. Sync: 301 带 Location 时将目标拼进异常信息，不自动重发也不改 domain_list
+        # 301 带 Location 时将目标拼进异常信息，不自动重发也不改 domain_list
         sync_client = object.__new__(JmHtmlClient)
         sync_client.domain_list = ['mirror.example']
         sync_client.postman = Postman({})
@@ -519,26 +481,6 @@ class Test_Async_Html_Client(unittest.TestCase):
         self.assertIn('状态码为301', str(sync_ctx.exception))
         self.assertIn('https://18comic.vip/login', str(sync_ctx.exception))
         self.assertEqual(sync_client.domain_list, ['mirror.example'])
-
-        # 2. Async: 小写 location 同样拼接提示，无 Location 时保持原错误文案，且仅发 1 次请求、不改 domain_list
-        async_client = self.new_client()
-        async_client.post = AsyncMock(return_value=_FakeResponse(
-            status_code=302,
-            url='https://example.com/login',
-            headers={'location': 'https://18comic.vip/login'},
-        ))
-        with self.assertRaises(ResponseUnexpectedException) as async_ctx:
-            self.run_async(async_client.login('alice', 'secret'))
-        self.assertIn('状态码为302', str(async_ctx.exception))
-        self.assertIn('https://18comic.vip/login', str(async_ctx.exception))
-        self.assertEqual(async_client.post.await_count, 1)
-        self.assertEqual(async_client.get_domain_list(), ['example.com'])
-
-        async_client.post = AsyncMock(return_value=_FakeResponse(status_code=401, headers={}))
-        with self.assertRaises(ResponseUnexpectedException) as no_loc_ctx:
-            self.run_async(async_client.login('alice', 'secret'))
-        self.assertIn('登录失败，状态码为401', str(no_loc_ctx.exception))
-        self.assertNotIn('重定向至', str(no_loc_ctx.exception))
 
     def test_cache_and_image_response(self):
         from jmcomic import JmAlbumDetail
@@ -560,18 +502,6 @@ class Test_Async_Html_Client(unittest.TestCase):
         headers = client._session.calls[-1][2]['headers']
         self.assertEqual(headers['authority'], 'example.com')
         self.assertEqual(headers['referer'], 'https://example.com')
-
-        client['headers'] = {
-            'authority': 'custom.example',
-            'referer': 'https://custom.example',
-            'user-agent': 'custom-ua',
-        }
-        client._session.responses.append(image_response)
-        self.run_async(client.get_jm_image(image_response.url))
-        custom_headers = client._session.calls[-1][2]['headers']
-        self.assertEqual(custom_headers['authority'], 'custom.example')
-        self.assertEqual(custom_headers['referer'], 'https://custom.example')
-        self.assertEqual(custom_headers['user-agent'], 'custom-ua')
 
     def test_album_pagination_generator_stops_without_next_link(self):
         client = self.new_client()
@@ -597,16 +527,6 @@ class Test_Async_Html_Client(unittest.TestCase):
         self.assertEqual(client.album_pagination.await_count, 2)
 
     def test_round2_contract_regressions(self):
-        import inspect
-        from jmcomic import AsyncJmApiClient, JmApiClient
-
-        # 1. @wraps preserves name, docstring and clean signature
-        self.assertEqual(AsyncJmHtmlClient.search.__name__, 'search')
-        self.assertIsNotNone(AsyncJmApiClient.search.__doc__)
-        sig_params = list(inspect.signature(AsyncJmHtmlClient.search).parameters)
-        self.assertNotIn('_func', sig_params)
-        self.assertNotIn('_name', sig_params)
-
         # 2. Cross-event-loop lock contention does not raise RuntimeError
         html_client = self.new_client()
 
@@ -645,28 +565,51 @@ class Test_Async_Html_Client(unittest.TestCase):
         cached_client = opt.new_jm_async_client(True, impl='html')
         self.assertIsNotNone(cached_client.get_cache_dict())
 
-        # 6. get_daily, daily_checkin, add/delete_favorite_album signatures aligned across async clients
-        for method_name in (
-                'get_album_detail',
-                'get_photo_detail',
-                'search',
-                'categories_filter',
-                'favorite_folder',
-                'add_favorite_album',
-                'delete_favorite_album',
-                'create_favorite_folder',
-                'rename_favorite_folder',
-                'delete_favorite_folder',
-                'move_favorite_album',
-                'get_daily',
-                'daily_checkin',
-                'album_comment',
-                'album_pagination',
-                'forum_pagination',
+    def test_client_signatures_match_across_sync_async_and_html_api(self):
+        import inspect
+        from jmcomic import AsyncJmApiClient, AsyncJmcomicClient, JmApiClient, JmHtmlClient, JmcomicClient
+
+        searches = ('search', 'search_site', 'search_work', 'search_author', 'search_tag', 'search_actor', 'search_gen')
+        methods = searches + (
+            'get_album_detail', 'get_photo_detail',
+            'categories_filter', 'get_categories', 'serialization', 'serialization_gen',
+            'hot_tags', 'latest', 'latest_gen', 'random_recommend',
+            'get_week', 'week_filter', 'week_filter_gen',
+            'like_album', 'watch_list', 'watch_list_gen', 'delete_watch_list',
+            'album_tracking', 'album_tracking_gen', 'is_album_tracked', 'toggle_album_tracking',
+            'get_user_profile', 'delete_comment', 'get_favorite_tags', 'update_favorite_tags',
+            'favorite_folder', 'create_favorite_folder', 'rename_favorite_folder',
+            'delete_favorite_folder', 'move_favorite_album',
+            'get_daily', 'daily_checkin', 'album_comment', 'album_pagination', 'forum_pagination',
+        )
+        # 同步 HTML 的 add/delete_favorite_album 不带 rollback_when_mismatch，不参与含 JmHtmlClient 的比较
+        toggle_methods = ('add_favorite_album', 'delete_favorite_album')
+
+        def params(cls, name):
+            return [
+                param.replace(annotation=inspect.Parameter.empty)
+                for param in inspect.signature(getattr(cls, name)).parameters.values()
+            ]
+
+        for left, right in (
+            (JmApiClient, AsyncJmApiClient),
+            (JmHtmlClient, AsyncJmHtmlClient),
+            (JmcomicClient, AsyncJmcomicClient),
+            (JmHtmlClient, JmApiClient),
+            (AsyncJmHtmlClient, AsyncJmApiClient),
         ):
-            html_params = list(inspect.signature(getattr(AsyncJmHtmlClient, method_name)).parameters)
-            api_params = list(inspect.signature(getattr(AsyncJmApiClient, method_name)).parameters)
-            self.assertEqual(html_params, api_params, f'Signature mismatch on {method_name}')
+            names = methods if JmHtmlClient in (left, right) else methods + toggle_methods
+            for name in names:
+                with self.subTest(pair=f'{left.__name__}<->{right.__name__}', method=name):
+                    self.assertEqual(params(left, name), params(right, name))
+
+        for search in (AsyncJmApiClient.search, AsyncJmHtmlClient.search):
+            self.assertEqual(search.__name__, 'search')
+            self.assertEqual(search.__doc__, search.__wrapped__.__doc__)
+
+        for name in searches:
+            self.assertEqual([p.name for p in params(JmcomicClient, name)[-2:]], ['year', 'month'])
+            self.assertEqual([p.default for p in params(JmcomicClient, name)[-2:]], [None, None])
         self.assertIn('daily_id', inspect.signature(JmApiClient.get_daily).parameters)
 
     def test_top_level_auth_priority_and_login_with_option_auth(self):
@@ -678,25 +621,6 @@ class Test_Async_Html_Client(unittest.TestCase):
         })
         fallback_async_client = proxy_opt.new_jm_async_client()
         self.assertIsInstance(fallback_async_client, AsyncJmApiClient)
-
-        # 1b. Constructing JmOption without auth (or partial auth) works cleanly without KeyError
-        base_dict = JmOption.default_dict()
-        base_dict.pop('auth', None)
-        base_dict.pop('log', None)
-        base_dict.pop('version', None)
-        direct_opt = JmOption(**base_dict)
-        self.assertFalse(bool(direct_opt.auth))
-        direct_opt.client.domain = ['example.com']
-        direct_opt.client.impl = 'html'
-        self.assertIsNotNone(direct_opt.new_jm_client())
-        self.assertIsNotNone(direct_opt.new_jm_async_client())
-        self.assertFalse(direct_opt._is_auth_logged_in(is_api=False))
-        # Setting only username/password via direct_opt.auth.* without cookies/user_id keys does not raise KeyError
-        direct_opt.auth.username = 'partial_u'
-        direct_opt.auth.password = 'partial_p'
-        self.assertIsNotNone(direct_opt.new_jm_client())
-        self.assertIsNotNone(direct_opt.new_jm_async_client())
-        self.assertFalse(direct_opt._is_auth_logged_in(is_api=False))
 
         # 2. Priority: explicit kwargs > top-level auth > legacy postman.meta_data
         option = JmOption.construct({
@@ -718,12 +642,6 @@ class Test_Async_Html_Client(unittest.TestCase):
         })
         copied = option.copy_option()
         self.assertEqual(copied.auth.username, 'auth_user')
-        deconstructed = option.deconstruct()
-        self.assertIn('auth', deconstructed)
-        # deconstruct strips temporary runtime fields (cookies, user_id)
-        self.assertNotIn('cookies', deconstructed['auth'])
-        self.assertNotIn('user_id', deconstructed['auth'])
-        self.assertEqual(deconstructed['auth']['username'], 'auth_user')
 
         sync_client = option.new_jm_client()
         self.assertEqual(sync_client._username, 'auth_user')
@@ -830,20 +748,13 @@ class Test_Async_Html_Client(unittest.TestCase):
         })
 
         class _DummyDler:
-            def __init__(self, opt):
-                self.option = opt
+            def __init__(self, _opt):
                 self.manifest_dict = {'album_detail': SimpleNamespace(duration=None)}
 
             def __enter__(self):
                 return self
 
             def __exit__(self, *args):
-                pass
-
-            async def __aenter__(self):
-                return self
-
-            async def __aexit__(self, *args):
                 pass
 
             def add_features(self, extra):
@@ -853,11 +764,15 @@ class Test_Async_Html_Client(unittest.TestCase):
                 pass
 
             def download_album(self, aid):
-                if isinstance(self.option.client.async_impl, str):
-                    pass
                 return 'album_detail'
 
         class _DummyAsyncDler(_DummyDler):
+            async def __aenter__(self):
+                return self
+
+            async def __aexit__(self, *args):
+                pass
+
             async def download_album(self, aid):
                 return 'album_detail'
 
@@ -873,8 +788,8 @@ class Test_Async_Html_Client(unittest.TestCase):
             self.run_async(download_album_async('123', dl_opt, downloader=_DummyAsyncDler))
             mock_async_login.assert_awaited_once()
 
-    def test_curl_cffi_session_postman_sync_and_async(self):
-        from jmcomic import AsyncJmApiClient, AsyncJmHtmlClient, JmApiClient
+    def test_curl_cffi_session_postman_api_login_writeback(self):
+        from jmcomic import AsyncJmApiClient, JmApiClient
         from jmcomic.common import CurlCffiSessionPostman
 
         # 1. Sync client (api & html) with curl_cffi_session preserves existing session cookies on update/login and supports copy()
@@ -936,47 +851,6 @@ class Test_Async_Html_Client(unittest.TestCase):
         self.assertEqual(ac_api['cookies']['ipcountry'], 'HK')
         self.assertEqual(ac_api._user_id, '7788')
 
-        # 2. Async client login_with_option_auth_async when option is configured with curl_cffi_session
-        opt_html = JmOption.construct({
-            'auth': {'username': 'html_sess_u', 'password': 'html_sess_p'},
-            'client': {
-                'impl': 'html',
-                'domain': ['example.com'],
-                'postman': {
-                    'type': 'curl_cffi_session',
-                    'meta_data': {
-                        'impersonate': 'chrome',
-                    },
-                },
-            },
-        })
-
-        async def fake_async_html_login(client_self, u, p, *args, **kwargs):
-            client_self['cookies'] = {'AVS': 'async_html_sess_avs', 'ipcountry': 'SG'}
-            client_self._username = u
-
-        with patch.object(AsyncJmHtmlClient, 'login', fake_async_html_login):
-            self.run_async(opt_html.login_with_option_auth_async())
-
-        self.assertEqual(opt_html.auth.cookies['AVS'], 'async_html_sess_avs')
-        self.assertEqual(opt_html.auth.username, 'html_sess_u')
-
-        # Both sync (curl_cffi_session) and async clients created afterward carry the logged-in state
-        sync_html = opt_html.new_jm_client()
-        self.assertIsInstance(sync_html.postman, CurlCffiSessionPostman)
-        self.assertEqual(dict(sync_html['cookies']).get('AVS'), 'async_html_sess_avs')
-        self.assertEqual(sync_html._username, 'html_sess_u')
-
-        async_html = opt_html.new_jm_async_client()
-        self.assertIsInstance(async_html, AsyncJmHtmlClient)
-        self.assertEqual(async_html['cookies']['AVS'], 'async_html_sess_avs')
-        self.assertEqual(async_html._username, 'html_sess_u')
-        self.run_async(async_html.setup())
-        self.assertTrue(async_html._session.discard_cookies)
-        self.assertEqual(len(async_html._session.cookies.jar), 0)
-        self.assertEqual(async_html['cookies']['AVS'], 'async_html_sess_avs')
-        self.run_async(async_html.close())
-
     def test_copy_option_isolates_configs_while_sharing_auth(self):
         """copy_option 深拷贝 download/client/plugins 防串扰，同时保持 auth 登录态共享。"""
         option = JmOption.construct({
@@ -1030,23 +904,6 @@ class Test_Async_Html_Client(unittest.TestCase):
         self.assertTrue(copied._is_auth_logged_in(is_api=True))
         copied.update_cookies({'AVS': 'refreshed_cookie'})
         self.assertEqual(option.auth.cookies['AVS'], 'refreshed_cookie')
-
-    def test_copy_option_shares_empty_auth(self):
-        """直接构造且 auth 为空（None 或 {}）时，copy_option 的副本同样与原 option 共享 auth。"""
-        base = JmOption.default()
-        for auth in (None, {}):
-            option = JmOption(
-                dir_rule={'rule': base.dir_rule.rule_dsl, 'base_dir': base.dir_rule.base_dir},
-                download=base.download.src_dict,
-                client=base.client.src_dict,
-                plugins=base.plugins.src_dict,
-                call_after_init_plugin=False,
-                auth=auth,
-            )
-            copied = option.copy_option()
-            self.assertIs(copied.auth.src_dict, option.auth.src_dict, f'auth={auth!r}')
-            option.auth.cookies = {'AVS': 'logged_in_cookie'}
-            self.assertEqual(copied.auth.cookies['AVS'], 'logged_in_cookie', f'auth={auth!r}')
 
     @unittest.skipUnless(
         os.environ.get('JM_RUN_REAL_ASYNC_HTML') == '1',

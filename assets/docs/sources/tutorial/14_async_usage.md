@@ -247,6 +247,12 @@ async def main():
         except JmcomicException as e:
             print(f'签到失败: {e}')
 
+        # 移动端另支持按日期补签：await cl.daily_checkin(date='2026-12-01')
+        # 其余账号与互动能力（like_album / watch_list / delete_watch_list / album_tracking /
+        # get_user_profile，以及仅移动端支持的 is_album_tracked / toggle_album_tracking /
+        # delete_comment / get_favorite_tags / update_favorite_tags）均提供同名异步方法；
+        # 其中 is_album_tracked 仅针对系列作品生效，单本加入追更列表后该接口仍返回 False。
+
 asyncio.run(main())
 ```
 
@@ -278,6 +284,25 @@ async def main():
             order_by=JmMagicConstants.ORDER_BY_VIEW,
         ):
             print(f'当前获取到了第 {page.page_number} 页，本页数据量: {len(page)}')
+
+asyncio.run(main())
+```
+
+### 异步每周必看、连载更新与热门发现
+
+每周必看、每周连载更新、热门标签、最新更新与移动端随机推荐/实时分类目录同样提供独立异步接口，无需遍历全部分类即可直接调用：
+
+```python
+import asyncio
+from jmcomic import JmMagicConstants, JmOption
+
+async def main():
+    async with JmOption.default().new_jm_async_client() as cl:
+        week_info = await cl.get_week()
+        week_page = await cl.week_filter(week_type=JmMagicConstants.WEEK_TYPE_MANGA)
+        ser_page = await cl.serialization(date=JmMagicConstants.SERIALIZATION_DATE_FINISHED)
+        hot_tags = await cl.hot_tags()
+        latest_page = await cl.latest(page=1)
 
 asyncio.run(main())
 ```

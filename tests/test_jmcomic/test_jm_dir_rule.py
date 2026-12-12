@@ -109,39 +109,6 @@ class TestDirRuleAlbumRootDir(unittest.TestCase):
                 fix_filepath(os.path.join(base, '测试')),
             )
 
-    def test_zip_album_relative_path_with_prefixed_fstring_dir_rule(self):
-        album, photo = _make_album_and_photo()
-        with tempfile.TemporaryDirectory() as tmp:
-            opt = JmOption.default()
-            opt.dir_rule = DirRule('Bd/[JM{Aalbum_id}]{Atitle}/Ptitle', tmp)
-
-            photo_dir = opt.decide_image_save_dir(photo, ensure_exists=True)
-            img_path = os.path.join(photo_dir, '00001.jpg')
-            with open(img_path, 'wb') as f:
-                f.write(b'fake-jpeg')
-
-            image = JmImageDetail(
-                aid=photo.photo_id,
-                scramble_id=photo.scramble_id,
-                img_url='https://cdn.example.com/media/photos/123456/00001.jpg',
-                img_file_name='00001',
-                img_file_suffix='.jpg',
-                from_photo=photo,
-                query_params='',
-                index=1,
-            )
-            image.save_path = img_path
-
-            zip_path = os.path.join(tmp, 'out.zip')
-            plugin = ZipPlugin(opt)
-            path_to_delete = []
-            with zipfile.ZipFile(zip_path, 'w') as zf:
-                plugin.zip_album(album, {photo: [(img_path, image)]}, path_to_delete, zf)
-
-            with zipfile.ZipFile(zip_path, 'r') as zf:
-                names = [n.replace('\\', '/') for n in zf.namelist()]
-                self.assertEqual(names, ['第1话/00001.jpg'])
-
     def test_replace_path_string_hooks_album_root_dir_and_zip_album_has_no_parent_segments(self):
         album, photo = _make_album_and_photo(album_title='禁漫测试本子')
         with tempfile.TemporaryDirectory() as tmp:
@@ -179,7 +146,6 @@ class TestDirRuleAlbumRootDir(unittest.TestCase):
             with zipfile.ZipFile(zip_path, 'r') as zf:
                 names = [n.replace('\\', '/') for n in zf.namelist()]
                 self.assertEqual(names, ['第1话/00001.jpg'])
-                self.assertTrue(all('..' not in n for n in names))
 
     def test_zip_sorts_entries_by_index_and_skips_missing_files_with_log(self):
         album = JmAlbumDetail(

@@ -3,14 +3,15 @@
 禁漫的大部分本子不登录也能下载，但以下场景需要登录：
 
 - 下载少部分敏感题材的本子；
-- 收藏夹、每日签到；
+- 收藏夹、每日签到与补签；
+- 点赞、观看历史、追更管理、标签收藏与查看个人资料；
 - 查看本子的收藏、点赞状态。
 
 下面介绍如何登录。
 
 ## 1. 一条原则：账号只写在顶层 `auth`
 
-所有登录相关的配置，都只写在配置文件的顶层 `auth` 下。jmcomic 登录后拿到的 cookies、用户 ID，也会统一写回 `option.auth`。
+所有登录相关的配置，都只写在配置文件的顶层 `auth` 下。通过 `option` 登录后，登录态会写回 `option.auth`。
 
 `auth` 有两种写法，**二选一**：
 
@@ -75,7 +76,7 @@ auth:
 
 ### 2.1 全局登录：让 option 创建的所有 client 都登录
 
-`option.new_jm_client()` 只会带上 `auth` 里已有的 cookies，**不会**自动登录。
+`option.new_jm_client()` 会复用已有的登录态，**不会**自动登录。
 
 配置了账号密码时，要使 client 登录，可以在创建 client 前先调用一次 `login_with_option_auth()`：
 
@@ -123,7 +124,7 @@ client.login(option.auth.username, option.auth.password)
 
 ### 2.4 长驻服务遇到登录失效后强制续登
 
-在长期运行的服务（如 Bot、Web 后台）中，缓存的 cookies 可能会过期。当需登录的用户操作检测到会话失效时——移动端接口返回加密的 `auth_fail` 会话失效响应（HTTP 401 或响应 `code == 401`），或网页端的收藏夹与评论写操作检测到未登录（收藏夹页面与管理请求被重定向到 `/login`，或添加收藏、取消收藏、发表评论返回未登录提示）——会抛出 `AuthExpiredException`（`ResponseUnexpectedException` 的子类）；公开浏览与下载接口不会被误拦截。
+在长期运行的服务（如 Bot、Web 后台）中，缓存的登录态可能会过期。客户端检测到会话失效时会抛出 `AuthExpiredException`（`ResponseUnexpectedException` 的子类）。例如，移动端的观看历史或追更接口明确返回未登录，网页端受保护的页面跳转到 `/login`，或收藏、评论等操作提示未登录。
 
 捕获后可调用 `option.login_with_option_auth(force=True)` 刷新登录态：
 
@@ -168,21 +169,26 @@ async with option.new_jm_async_client() as client:
 | `favorite_folder_export` 插件 | `auth` 配了账号密码，并且当前**未登录**时，登录一次；否则不登录 |
 | `option.login_with_option_auth()` / `login_with_option_auth_async()` | 当前**未登录**时登录；传 `force=True` 时总是登录 |
 | `client.login()` | 总是登录，只影响这个 client |
-| `option.new_jm_client()` / `build_jm_client()` / `new_jm_async_client()` | 从不登录，只带上已有的 cookies |
+| `option.new_jm_client()` / `build_jm_client()` / `new_jm_async_client()` | 从不主动登录，复用已有的登录态 |
 
 “已登录”的判断标准（两条需**同时满足**）：
 
 1. `auth.cookies` 不为空；
-2. 对应客户端的用户标识不为空：网页端要求 `auth.username` 不为空；移动端要求 `auth.user_id` 不为 `None`（`user_id` 只能通过登录拿到，不需要手动配置）。
+2. 对应客户端的用户标识不为空：网页端要求 `auth.username` 不为空；移动端要求 `auth.user_id` 不为 `None`。
+
+旧配置只填了 `cookies` 和 `user_id` 也能复用。如果观看历史等接口要求 JWT，请配好账号密码，调用 `option.login_with_option_auth(impl="api", force=True)` 获取令牌。
 
 ### 3.2 登录成功后写回什么
 
 | 字段 | 写回方式 |
 |---|---|
 | `auth.cookies` | 合并写入：同名的 cookie 覆盖，其余保留 |
-| `auth.user_id` | 覆盖写入 |
+| `auth.user_id` | 移动端写入本次登录返回的用户 ID，网页端登录后清空 |
+| `auth.jwt_token` | 移动端写入本次登录返回的令牌，未返回或登录网页端时清空 |
 
 写回后，`option.build_jm_client()` 已缓存的 client 会同步更新，之后新建的 client 也会带上这些登录态。此前通过 `option.new_jm_client()` / `option.new_jm_async_client()` 创建的独立 client，可通过 `option.sync_client_auth(client)`（或在登录时传 `client=client`）原地刷新。
+
+如果用 `force=True` 重新登录了网页端，切回移动端时调用 `option.login_with_option_auth(impl="api")` 即可重新获取移动端身份，无需再传 `force=True`。登录失败会保留原来的登录态。
 
 ### 3.3 cookies 的合并顺序
 
@@ -192,12 +198,19 @@ async with option.new_jm_async_client() as client:
 2. `auth.cookies`
 3. 创建 client 时显式传入的 `cookies`，例如 `option.new_jm_client(cookies={...})`
 
+只补充普通 cookies 或传入相同的 `AVS` 时，移动端身份保持不变。传入不同的 `AVS` 时，按以下规则处理。
+
+- 创建同步或异步 client 时，新 client 不继承原来的 `user_id` 和 `jwt_token`，`option.auth` 保持不变。
+- 调用 `option.update_cookies()` 或 `option.update_auth()` 时清除旧身份。若同时提供新会话的用户 ID 和令牌，`update_auth()` 会保存新值。
+- 直接给 `client['cookies']` 赋值时，只清除这个 client 的旧移动端身份。
+- 单次 `req_api()` 调用不会自动带上旧令牌，也不会改变 client 的登录态。请求外部绝对地址时，默认不发送客户端的 cookies 和令牌。
+
 ### 3.4 保存配置文件
 
 `option.to_file()` 保存 `auth` 时：
 
 - 保存 `username`、`password`；
-- **不保存** `cookies` 和 `user_id`，因为它们是运行时登录态。
+- **不保存** `cookies`、`user_id` 和 `jwt_token`，因为它们是运行时登录态。
 
 ### 3.5 多账号
 

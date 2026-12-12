@@ -1,10 +1,11 @@
 import os
 import tempfile
 from datetime import datetime
+from html import unescape as html_unescape
 from html.parser import HTMLParser
 from re import compile
 from typing import Match
-from urllib.parse import unquote, urlparse
+from urllib.parse import parse_qs, unquote, urlparse
 
 from PIL import Image
 
@@ -74,6 +75,8 @@ class JmcomicText:
     # 是否已点赞/喜欢 (HTML端通过顶栏爱心按钮带有 style="color:red" 判定)
     pattern_html_album_liked = compile(
         r'id=[\'"]love_likes_\d+[\'"][^>]*>\s*<i[^>]+style=[\'"][^\'"]*color:\s*(red)[^\'"]*[\'"]'), False
+    # 相关本子区块（提取片段后交由 JmAlbumDetail.__init__ 二次解析）
+    pattern_html_album_related_list = compile(r'<div[^>]*\bid=["\']related_comics["\'][^>]*>[\s\S]*')
 
     # 提取接口返回值信息
     pattern_ajax_favorite_msg = compile(r'</button>(.*?)</div>')
@@ -82,7 +85,23 @@ class JmcomicText:
     # 网页端 AJAX 写接口固定未登录提示关键字
     HTML_AJAX_ADD_FAVORITE_AUTH_MSG = '您需要登錄到喜愛的圖片'
     HTML_AJAX_DEL_FAVORITE_AUTH_MSG = '刪除漫畫，請登入'
+    HTML_AJAX_DEL_WATCHLIST_AUTH_MSG = '請登入刪除圖片'
     HTML_AJAX_COMMENT_AUTH_MSG = '請登錄評論此影片'
+    # Cloudflare 质询页特征（避免将风控拦截页误判为正常越界跳转）
+    # 正常首页也加载 challenge-platform 下的 jsd/main.js，不能仅凭脚本路径判断。
+    pattern_html_cloudflare_challenge = compile(
+        r'''(?i)<title>\s*Just a moment\.\.\.\s*</title>|\bid=["']challenge-form["']'''
+    )
+    # 移动端加密响应体中的未登录提示关键字
+    API_AUTH_REQUIRED_KEYWORDS = ('請先登入', '请先登录', '尚未登入', '尚未登录')
+    # 移动端签到/补签成功提示关键字
+    API_DAILY_SUCCESS_KEYWORDS = (
+        'Jcoin',
+        'EXP',
+        '成功',
+        '補簽成功',
+        '补签成功',
+    )
     # 提取api接口返回值里的json，防止返回值里有无关日志导致json解析报错
     pattern_api_response_json_object = compile(r'\{[\s\S]*?}')
 
@@ -740,21 +759,92 @@ class PatternTool:
 
 
 class JmPageTool:
-    # 用来缩减html的长度
-    pattern_html_search_shorten_for = compile(r'<div class="well well-sm">([\s\S]*)<div class="row">')
+    class HtmlElement:
+        """轻量 HTML DOM 节点，用于按卡片与区块边界提取页面元素。"""
 
-    # 用来提取搜索页面的album的信息
-    pattern_html_search_album_info_list = compile(
-        r'<a href="/album/(\d+)/[\s\S]*?title="(.*?)"([\s\S]*?)<div class="title-truncate tags .*>([\s\S]*?)</div>'
-    )
+        def __init__(self, tag, attrs):
+            self.tag = tag
+            self.attrs = dict(attrs)
+            self.classes = (self.attrs.get('class') or '').split()
+            self.children = []
 
-    # 用来提取分类页面的album的信息
-    pattern_html_category_album_info_list = compile(
-        r'<a href="/album/(\d+)/[^>]*>[^>]*?'
-        r'title="(.*?)"[^>]*>[ \n]*</a>[ \n]*'
-        r'<div class="label-loveicon">([\s\S]*?)'
-        r'<div class="clearfix">'
+        def find_all(self, tag=None, class_name=None):
+            for child in self.children:
+                if isinstance(child, str):
+                    continue
+                if (tag is None or child.tag == tag) and (class_name is None or class_name in child.classes):
+                    yield child
+                yield from child.find_all(tag, class_name)
+
+        def text(self) -> str:
+            return ''.join(child if isinstance(child, str) else child.text() for child in self.children)
+
+    class HtmlElementParser(HTMLParser):
+        """基于标准库 HTMLParser 构建轻量元素树，自动完成字符实体解码。"""
+
+        def __init__(self):
+            super().__init__(convert_charrefs=True)
+            self.stack = [JmPageTool.HtmlElement('', [])]
+
+        @classmethod
+        def parse(cls, html: str) -> 'JmPageTool.HtmlElement':
+            parser = cls()
+            parser.feed(html)
+            parser.close()
+            return parser.stack[0]
+
+        def handle_starttag(self, tag, attrs):
+            node = JmPageTool.HtmlElement(tag, attrs)
+            self.stack[-1].children.append(node)
+            if tag not in CommentParser.void_elements:
+                self.stack.append(node)
+
+        def handle_endtag(self, tag):
+            for index in range(len(self.stack) - 1, 0, -1):
+                if self.stack[index].tag == tag:
+                    del self.stack[index:]
+                    break
+
+        def handle_data(self, data):
+            self.stack[-1].children.append(data)
+
+    # 搜索/分类页骨架锚点，用于区分合法空结果页与风控拦截页
+    pattern_html_search_skeleton = compile(
+        r"""<div\b[^>]*\sclass=["'](?:[^"']*\s)?(?:well-sm|search-pagination-total)(?=[\s"'])"""
     )
+    # 本子卡片封面链接路径中的车号（兼容 /album/123 与 /album/123/slug）
+    pattern_html_album_card_href = compile(r'^/album/(\d+)(?:/|$)')
+    # 新版搜索/分类页底部汇总栏中的总本子数（如 共 1,234 部）
+    pattern_html_search_pagination_total = compile(r'共\s*([\d,]+)\s*部')
+    # 连载更新页（/serialization）筛选栏或条目卡片骨架锚点
+    pattern_html_serialization_skeleton = compile(
+        r"""<(?:li\b|div\b(?=[^>]*\sclass=["'](?:[^"']*\s)?list-item(?=[\s"'])))"""
+        r"""[^>]*\sdata-ctype=["'](?:all|hanman|nohanman)["']"""
+    )
+    # 分类页（/albums）热门搜索标签两段式正则：先匹配 tag-hot-main 块，再提取漫画搜索标签链接
+    pattern_html_hot_tags_list = [
+        compile(r"""<div\b[^>]*\sclass=["'](?:[^"']*\s)?tag-hot-main(?=[\s"'])[^>]*>([\s\S]*?)</div>"""),
+        compile(
+            r"""<a\b(?=[^>]*\sclass=["'](?:[^"']*\s)?tag-block(?=[\s"']))"""
+            r"""(?=[^>]*\shref=["']/search/photos\?[^"']*["'])[^>]*>([\s\S]*?)</a>"""
+        ),
+    ]
+    # 观看历史与追更列表页共用的 #watch_form 表单骨架锚点
+    pattern_html_watch_form_skeleton = compile(r"""<form\b[^>]*\bid=["']watch_form["']""")
+    # 观看历史卡片容器 id="watchlist_album_<aid>" 中的车号
+    pattern_html_watch_list_album_id = compile(r'^watchlist_album_(\d+)$')
+    # 追更列表页显示的总数文案（兼容繁简 總數/总数）
+    pattern_html_tracking_total = compile(r'[總总][數数]\s*[:：]\s*(\d+)')
+    # 个人主页（/user/<username>）头部用户名或资料行骨架锚点
+    pattern_html_user_profile_skeleton = compile(
+        r"""class=["'][^"']*\bheader-(?:username|profile-rows)\b[^"']*["']"""
+    )
+    # 从个人主页链接路径 /user/<username> 提取用户名
+    pattern_html_user_profile_href = compile(r'^/user/([^/?#]+)')
+    # 合并页面提取文本中的连续空白符
+    pattern_html_whitespace = compile(r'\s+')
+    USER_PROFILE_EXCLUDED_KEYS = frozenset({'password', 'password_confirm'})
+    API_SERIALIZATION_NO_DATA = '沒有資料'
 
     # 用来查找tag列表
     pattern_html_search_tags = compile(r'<a[^>]*?>(.*?)</a>')
@@ -763,7 +853,7 @@ class JmPageTool:
     pattern_html_search_error = compile(
         r'<fieldset>\n<legend>(.*?)</legend>\n<div class=.*?>\n(.*?)\n</div>\n</fieldset>')
 
-    pattern_html_search_total = compile(r'class="text-white">(\d+)\+?</span>\s*(?:A漫|搜索結果|搜尋結果)'), 0
+    pattern_html_search_total = compile(r'class="text-white">(\d+)\+?</span>\s*(?:A漫|搜索[結结]果|搜[尋寻][結结]果)'), 0
 
     # 收藏页面的本子结果
     pattern_html_favorite_content = compile(
@@ -782,8 +872,31 @@ class JmPageTool:
         compile(r'<option value="(\d+)">([^<]*?)</option>')
     ]
 
+    # 每周必看（/week）期数列表、类型分栏与本子卡片
+    pattern_html_week_category_list = compile(
+        r'<li class="week-time-item">\s*'
+        r'<a href="/week/(\d+)[^"]*">\s*'
+        r'<p class="week-title">([\s\S]*?)</p>\s*'
+        r'<p class="week-time">([\s\S]*?)</p>'
+    )
+    pattern_html_week_type_list = [
+        compile(r'<ul[^>]*\bnav-pills\b[^>]*>([\s\S]*?)</ul>'),
+        compile(r'<a[^>]*href="/week(?:/\d+)?\?type=([^"&]+)[^"]*"[^>]*>([\s\S]*?)</a>'),
+    ]
+    pattern_html_week_album_info_list = compile(
+        r'<div class="video-text-block[^>]*>\s*'
+        r'<div>\s*<a href="/album/(\d+)/[^"]*">\s*'
+        r'<p class="video-title">([\s\S]*?)</p>\s*</a>\s*</div>\s*'
+        r'<p class="title-truncate">([\s\S]*?)</p>[\s\S]*?'
+        r'<div class="title-truncate tags[^>]*>([\s\S]*?)</div>'
+    )
+
     @classmethod
-    def parse_html_to_search_page(cls, html: str, page_number: Optional[int] = None) -> JmSearchPage:
+    def parse_html_to_search_page(cls, html: str, page_number: int | None = None) -> JmSearchPage:
+        """
+        解析网页端搜索结果页为 JmSearchPage。
+        先拦截站点返回的搜索错误提示框（如关键字过短），再委托 _parse_html_album_page 提取总数与卡片。
+        """
         # 1. 检查是否失败
         PatternTool.require_not_match(
             html,
@@ -791,43 +904,170 @@ class JmPageTool:
             msg_func=lambda match: '{}: {}'.format(match[1], match[2])
         )
 
-        # 2. 缩小文本范围
-        html = PatternTool.require_match(
-            html,
-            cls.pattern_html_search_shorten_for,
-            msg='未匹配到搜索结果',
-        )
+        # 2. 解析本子列表与总结果数
+        return cls._parse_html_album_page(html, page_number)
 
-        # 3. 提取结果
+    @classmethod
+    def parse_html_to_category_page(cls, html: str, page_number: int | None = None) -> JmSearchPage:
+        """
+        解析网页端分类筛选页（/albums）为 JmSearchPage。
+        分类页与搜索页共用本子卡片与总数结构，直接复用 _parse_html_album_page。
+        """
+        return cls._parse_html_album_page(html, page_number)
+
+    @classmethod
+    def _parse_html_album_page(cls, html: str, page_number: int | None) -> JmSearchPage:
+        """
+        解析网页端搜索页与分类页共用的本子列表结构：
+        - 优先从新版 search-pagination-total 与旧版统计节点读取总结果数；
+        - 未匹配到总数时先校验页面骨架（拦截风控页），再将 total 回退为当前页条目数，
+          保证合法空搜索页返回 total=0、page_count=0。
+        """
+        root = cls.HtmlElementParser.parse(html)
+
+        # 1. 提取总结果数；未匹配到总数时校验页面骨架，避免误判风控页
+        total = None
+        for pagination in root.find_all(class_name='search-pagination-total'):
+            count = cls.pattern_html_search_pagination_total.search(pagination.text())
+            if count is not None:
+                total = int(count[1].replace(',', ''))
+                break
+        if total is None:
+            legacy_total_pattern, _ = cls.pattern_html_search_total
+            total_match = legacy_total_pattern.search(html)
+            if total_match is not None:
+                total = int(total_match[1])
+            else:
+                PatternTool.require_match(html, cls.pattern_html_search_skeleton, '未匹配到漫画列表页面', rindex=None)
+
+        # 2. 提取结果卡片
         content = []  # content这个名字来源于api版搜索返回值
-        total = int(PatternTool.match_or_default(html, *cls.pattern_html_search_total))  # 总结果数
+        for card in root.find_all('div', 'list-col'):
+            album_id, image = cls._html_album_cover(card)
+            if album_id is None:
+                continue
 
-        album_info_list = cls.pattern_html_search_album_info_list.findall(html)
+            title = next(card.find_all(class_name='video-title'), None)
+            name = title.text().strip() if title is not None else ''
+            name = name or (image.get('title') or '').strip()
+            # 卡片中的 label-category / label-sub 主副分类信息未在搜索结果结构中使用，这里只提取标签
+            tags = [
+                link.text().strip()
+                for group in card.find_all('div', 'tags')
+                for link in group.find_all('a')
+            ]
+            # 改成name是为了兼容 parse_api_to_search_page
+            content.append((album_id, {'name': name, 'tags': list(filter(None, tags))}))
 
-        for (album_id, title, _label_category_text, tag_text) in album_info_list:
-            # 从label_category_text中可以解析出label-category和label-sub
-            # 这里不作解析，因为没什么用...
-            tags = cls.pattern_html_search_tags.findall(tag_text)
-            content.append((
-                album_id, dict(name=title, tags=tags)  # 改成name是为了兼容 parse_api_resp_to_page
-            ))
+        if total is None:
+            total = len(content)
 
         return JmSearchPage(content, total, page_number)
 
     @classmethod
-    def parse_html_to_category_page(cls, html: str, page_number: Optional[int] = None) -> JmSearchPage:
+    def _html_album_cover(cls, card: HtmlElement) -> tuple[str | None, dict[str, str]]:
+        """
+        从单个本子卡片节点中提取封面链接对应的车号与 img 属性字典。
+        在 thumb-overlay-albums 容器内查找，没有该容器时查找整个卡片。找不到车号则返回 (None, {})。
+        """
+        overlay = next(card.find_all(class_name='thumb-overlay-albums'), card)
+        for link in overlay.find_all('a'):
+            match = cls.pattern_html_album_card_href.match(urlparse(link.attrs.get('href', '')).path)
+            if match is not None:
+                image = next(link.find_all('img'), None)
+                return match[1], image.attrs if image is not None else {}
+        return None, {}
+
+    @classmethod
+    def parse_html_to_related_list(cls, html: str) -> list[dict[str, str]]:
+        """
+        解析网页端本子详情页中的相关本子区块（#related_comics），
+        返回与移动端 API related_list 对齐的字典列表（id / name / author / image）。
+        传入空串或不含 #related_comics 节点时直接返回空列表。
+        """
+        if not html:
+            return []
+
+        root = cls.HtmlElementParser.parse(html)
+        related = next((node for node in root.find_all() if node.attrs.get('id') == 'related_comics'), None)
+        if related is None:
+            return []
+
+        related_list = []
+        for carousel in related.find_all('ul', 'owl-comic-block'):
+            for card in carousel.children:
+                if isinstance(card, str) or card.tag != 'div':
+                    continue
+                album_id, image = cls._html_album_cover(card)
+                if album_id is None:
+                    continue
+
+                title = next(card.find_all('h3'), None)
+                authors = []
+                for group in card.find_all('div', 'title-truncate'):
+                    if 'tags' in group.classes:
+                        continue
+                    for link in group.find_all('a'):
+                        query = urlparse(link.attrs.get('href', '')).query
+                        if parse_qs(query).get('main_tag') == ['2']:
+                            authors.append(link.text().strip())
+
+                related_list.append({
+                    'id': album_id,
+                    'name': title.text().strip() if title is not None else '',
+                    'author': ' '.join(filter(None, authors)),
+                    'image': image.get('data-src') or image.get('data-original') or image.get('src', ''),
+                })
+        return related_list
+
+    @classmethod
+    def parse_html_to_serialization_page(cls, html: str, ser_type: str,
+                                         page_number: int | None = None) -> JmSerializationPage:
+        """
+        解析网页端连载更新页（/serialization/<date>）为 JmSerializationPage。
+        先校验页面骨架，再按 data-ctype 过滤日漫（nohanman）/韩漫（hanman）/全部并返回单页结果。
+        """
+        PatternTool.require_match(html, cls.pattern_html_serialization_skeleton, '未匹配到连载更新页面', rindex=None)
+
+        target_ctype = {
+            JmMagicConstants.SERIALIZATION_TYPE_MANGA: 'nohanman',
+            JmMagicConstants.SERIALIZATION_TYPE_HANMAN: 'hanman',
+        }.get(ser_type, ser_type)
         content = []
-        total = int(PatternTool.match_or_default(html, *cls.pattern_html_search_total))
+        for card in cls.HtmlElementParser.parse(html).find_all('div', 'list-item'):
+            ctype = card.attrs.get('data-ctype')
+            if not ctype or (ser_type != JmMagicConstants.SERIALIZATION_TYPE_ALL and ctype != target_ctype):
+                continue
 
-        album_info_list = cls.pattern_html_category_album_info_list.findall(html)
+            album_id, _ = cls._html_album_cover(card)
+            if album_id is None:
+                continue
 
-        for (album_id, title, tag_text) in album_info_list:
-            tags = cls.pattern_html_search_tags.findall(tag_text)
-            content.append((
-                album_id, dict(name=title, tags=tags)  # 改成name是为了兼容 parse_api_resp_to_page
-            ))
+            info = {'tags': [], 'ctype': ctype}
+            for key, class_name in (('name', 'video-title'), ('ep', 'comic-ep'), ('category', 'label-category')):
+                node = next(card.find_all(class_name=class_name), None)
+                info[key] = node.text().strip() if node is not None else ''
+            content.append((album_id, info))
 
-        return JmSearchPage(content, total, page_number)
+        return JmSerializationPage(content, len(content), page_number)
+
+    @classmethod
+    def parse_html_to_hot_tags(cls, html: str) -> list[str]:
+        """
+        解析网页端漫画分类页（/albums）中的热门搜索标签。
+        通过两段式正则先截取 tag-hot-main 区块，再提取指向 /search/photos 的 tag-block 链接文本；
+        未匹配到任何有效标签时抛出 RegularNotMatchException。
+        """
+        p_wrap, p_item = cls.pattern_html_hot_tags_list
+        tags = [
+            html_unescape(text).strip()
+            for block in p_wrap.findall(html)
+            for text in p_item.findall(block)
+        ]
+        tags = list(filter(None, tags))
+        if not tags:
+            ExceptionTool.raises_regex('未匹配到漫画热门搜索标签', html=html, pattern=p_wrap)
+        return tags
 
     @classmethod
     def parse_html_to_favorite_page(cls, html: str, page_number: Optional[int] = None) -> JmFavoritePage:
@@ -851,6 +1091,84 @@ class JmPageTool:
         folder_list = [{'name': fname, 'FID': fid} for fid, fname in folder_list_raw]
 
         return JmFavoritePage(content, folder_list, total, page_number)
+
+    @classmethod
+    def parse_html_to_week_data(cls, html: str) -> dict[str, list[dict[str, str]]]:
+        """
+        解析网页端每周必看页（/week）的期数列表与分类分栏元数据，
+        返回与移动端 parse_api_to_week_data 对齐的 {'categories': [...], 'type': [...]} 结构。
+        """
+        raw_categories = cls.pattern_html_week_category_list.findall(html)
+        if not raw_categories:
+            ExceptionTool.raises_regex(
+                '未匹配到每周必看期数列表',
+                html=html,
+                pattern=cls.pattern_html_week_category_list,
+            )
+
+        categories = [
+            {
+                'id': str(wid),
+                'title': html_unescape(title).strip(),
+                'time': cls.pattern_html_whitespace.sub(' ', html_unescape(time_text)).strip(),
+            }
+            for wid, title, time_text in raw_categories
+        ]
+
+        p_wrap, p_item = cls.pattern_html_week_type_list
+        week_types = []
+        for type_block in p_wrap.findall(html):
+            matched = [
+                {
+                    'id': str(tid).strip(),
+                    'title': html_unescape(title).strip(),
+                }
+                for tid, title in p_item.findall(type_block)
+                if str(tid).strip() and html_unescape(title).strip()
+            ]
+            if matched:
+                week_types = matched
+                break
+
+        if not week_types:
+            ExceptionTool.raises_regex(
+                '未匹配到每周必看类型列表',
+                html=html,
+                pattern=p_item,
+            )
+
+        return {
+            'categories': categories,
+            'type': week_types,
+        }
+
+    @classmethod
+    def parse_html_to_week_page(cls, html: str, page_number: int | None = None) -> JmWeekPage:
+        """
+        解析网页端每周必看页的当期本子列表为 JmWeekPage。
+        先校验期数列表骨架避免将风控拦截页误判为空页，再提取卡片中的车号、标题、作者与标签。
+        """
+        if cls.pattern_html_week_category_list.search(html) is None:
+            ExceptionTool.raises_regex(
+                '未匹配到每周必看页面内容',
+                html=html,
+                pattern=cls.pattern_html_week_category_list,
+            )
+
+        content = []
+        for album_id, title, author_text, tag_text in cls.pattern_html_week_album_info_list.findall(html):
+            authors = [html_unescape(a).strip() for a in cls.pattern_html_search_tags.findall(author_text)]
+            tags = [html_unescape(t).strip() for t in cls.pattern_html_search_tags.findall(tag_text)]
+            content.append((
+                album_id,
+                dict(
+                    name=html_unescape(title).strip(),
+                    author=', '.join(a for a in authors if a),
+                    tags=tags,
+                ),
+            ))
+
+        return JmWeekPage(content, len(content), page_number)
 
     @classmethod
     def parse_api_to_search_page(cls, data: AdvancedDict, page_number: Optional[int] = None) -> JmSearchPage:
@@ -880,6 +1198,28 @@ class JmPageTool:
         total: int = int(data.total or 0)  # 2024.1.5 data.total可能为None
         content = cls.adapt_content(data.content)
         return JmSearchPage(content, total, page_number)
+
+    @classmethod
+    def parse_api_to_serialization_page(cls, data: dict[str, Any] | list[Any],
+                                        page_number: int | None = None) -> JmSerializationPage:
+        """
+        解析移动端 /serialization 接口响应为 JmSerializationPage。
+        兼容服务端无数据时返回空列表或 {'error': '沒有資料'} 的形态，均归一化为空页。
+        """
+        if data == [] or data.get('error') == cls.API_SERIALIZATION_NO_DATA:
+            return JmSerializationPage([], 0, page_number)
+
+        content = cls.adapt_content(data['list'])
+        return JmSerializationPage(content, int(data['total']) if content else 0, page_number)
+
+    @classmethod
+    def parse_api_to_album_list_page(cls, items: list[dict[str, Any]], page_number: int) -> JmSearchPage:
+        """
+        将移动端直接返回本子数组的接口（如 /latest、/random_recommend）包装为 JmSearchPage，
+        以当前页条目数作为 total。
+        """
+        content = cls.adapt_content(items)
+        return JmSearchPage(content, len(content), page_number)
 
     @classmethod
     def parse_api_to_favorite_page(cls, data: AdvancedDict, page_number: Optional[int] = None) -> JmFavoritePage:
@@ -924,6 +1264,48 @@ class JmPageTool:
         folder_list = data.get('folder_list', [])
 
         return JmFavoritePage(content, folder_list, total, page_number)
+
+    @classmethod
+    def parse_api_to_week_data(cls, data: AdvancedDict) -> dict[str, list[dict[str, str]]]:
+        """
+        解析移动端 /week 接口响应为 {'categories': [...], 'type': [...]}，
+        并与官方 APK 前端及网页端对齐，过滤空标题占位分栏（如 hanman）。
+        """
+        raw_categories = data.get('categories', []) or []
+        categories = [
+            {
+                'id': str(item.get('id', '')),
+                'title': str(item.get('title', '') or ''),
+                'time': str(item.get('time', '') or ''),
+            }
+            for item in raw_categories
+        ]
+
+        raw_types = data.get('type', []) or []
+        # 与官方 APK 前端及网页端对齐，过滤空标题占位项（如 hanman）
+        week_types = [
+            {
+                'id': str(item.get('id', '')),
+                'title': str(item.get('title', '') or ''),
+            }
+            for item in raw_types
+            if str(item.get('id', '')) != 'hanman' and str(item.get('title', '') or '').strip()
+        ]
+
+        return {
+            'categories': categories,
+            'type': week_types,
+        }
+
+    @classmethod
+    def parse_api_to_week_page(cls, data: AdvancedDict, page_number: int | None = None) -> JmWeekPage:
+        """
+        解析移动端 /week/filter 接口响应为 JmWeekPage。
+        """
+        total: int = int(data.get('total') or 0)
+        items = data.list if 'list' in data and data.list else []
+        content = cls.adapt_content(items)
+        return JmWeekPage(content, total, page_number)
 
     @classmethod
     def parse_api_to_album_comment_page(cls,
@@ -986,16 +1368,225 @@ class JmPageTool:
         )
 
     @classmethod
-    def adapt_content(cls, content):
-        def adapt_item(item: AdvancedDict):
-            item: dict = item.src_dict
-            item.setdefault('tags', [])
-            return item
+    def _html_pagination_state(cls, root: HtmlElement, page_number: int | None) -> tuple[bool, bool]:
+        """
+        检查网页端分页栏（ul.pagination）是否存在以及是否包含下一页链接。
+        返回 (has_pagination, has_next_page)，供无总数列表判断翻页终止与越界页。
+        """
+        has_pagination = False
+        has_next_page = False
+        next_page = str((page_number or 1) + 1)
+        for ul in root.find_all('ul', 'pagination'):
+            has_pagination = True
+            for link in ul.find_all('a'):
+                page_values = parse_qs(urlparse(link.attrs.get('href', '')).query).get('page', [])
+                if next_page in page_values:
+                    has_next_page = True
+        return has_pagination, has_next_page
 
-        content = [
-            (item.id, adapt_item(item)) for item in content
-        ]
-        return content
+    @classmethod
+    def _parse_html_watch_form(cls,
+                               html: str,
+                               page_number: int | None,
+                               error_msg: str,
+                               id_pattern: Pattern | None = None,
+                               ) -> tuple[HtmlElement | None, list[tuple[str, dict[str, Any]]], bool]:
+        """
+        解析网页端观看历史与追更列表共用的 #watch_form 区块：
+        - 若页面缺少 #watch_form，视为骨架不匹配并抛出 RegularNotMatchException；
+        - 若请求 page_number > 1 但页面不含分页栏（服务端把越界页静默渲染为第 1 页），
+          返回 (None, [], False) 通知上层直接构造空页，避免重复返回第 1 页内容；
+        - 正常时返回 (watch_form_node, content, has_next_page)。
+        """
+        root = cls.HtmlElementParser.parse(html)
+        watch_form = next((node for node in root.find_all('form') if node.attrs.get('id') == 'watch_form'), None)
+        if watch_form is None:
+            ExceptionTool.raises_regex(error_msg, html=html, pattern=cls.pattern_html_watch_form_skeleton)
+
+        has_pagination, has_next_page = cls._html_pagination_state(root, page_number)
+        if page_number is not None and page_number > 1 and not has_pagination:
+            return None, [], False
+
+        content = []
+        for card in watch_form.find_all('div', 'list-col'):
+            cover_id, image_attrs = cls._html_album_cover(card)
+            id_match = id_pattern.match(card.attrs.get('id', '')) if id_pattern is not None else None
+            album_id = id_match[1] if id_match is not None else cover_id
+            if album_id is None:
+                continue
+
+            title_node = (
+                next(card.find_all(class_name='image-item-text'), None)
+                or next(card.find_all(class_name='video-title'), None)
+            )
+            name = title_node.text().strip() if title_node is not None else ''
+            name = name or (image_attrs.get('title') or '').strip()
+            image = image_attrs.get('data-original') or image_attrs.get('data-src') or image_attrs.get('src', '')
+            content.append((album_id, {'name': name, 'tags': [], 'image': image}))
+
+        return watch_form, content, has_next_page
+
+    @classmethod
+    def parse_html_to_watch_list(cls, html: str, page_number: int | None = None) -> JmWatchListPage:
+        """
+        解析网页端观看历史页（/user/<username>/favorite/watchlist）为 JmWatchListPage。
+        网页端不返回历史总数，传入 len(content) 并配合 has_next_page 计算 page_count。
+        """
+        watch_form, content, has_next_page = cls._parse_html_watch_form(
+            html, page_number, '未匹配到观看历史页面', cls.pattern_html_watch_list_album_id
+        )
+        if watch_form is None:
+            return JmWatchListPage([], 0, page_number, has_next_page=False)
+        return JmWatchListPage(content, len(content), page_number, has_next_page=has_next_page)
+
+    @classmethod
+    def parse_html_to_album_tracking(cls, html: str, page_number: int | None = None) -> JmTrackingPage:
+        """
+        解析网页端追更列表页（/user/<username>/tracking）为 JmTrackingPage。
+        优先读取表单中的總數/总数文案，缺失时回退为 len(content) 并配合 has_next_page 计算页数。
+        """
+        watch_form, content, has_next_page = cls._parse_html_watch_form(
+            html, page_number, '未匹配到追更列表页面'
+        )
+        if watch_form is None:
+            return JmTrackingPage([], 0, page_number, has_next_page=False)
+        total_match = cls.pattern_html_tracking_total.search(watch_form.text())
+        if total_match is not None:
+            return JmTrackingPage(content, int(total_match[1]), page_number)
+        return JmTrackingPage(content, len(content), page_number, has_next_page=has_next_page)
+
+    @classmethod
+    def parse_html_to_user_profile(cls, html: str) -> dict[str, Any]:
+        """
+        解析网页端个人主页（/user/<username>）的用户资料，
+        返回 {'username', 'avatar', 'title', 'exp', 'rows'} 并过滤敏感密码字段。
+        """
+        PatternTool.require_match(html, cls.pattern_html_user_profile_skeleton, '未匹配到用户资料页面', rindex=None)
+        root = cls.HtmlElementParser.parse(html)
+
+        def normalize_text(node: JmPageTool.HtmlElement | None) -> str:
+            if node is None:
+                return ''
+            return cls.pattern_html_whitespace.sub(' ', node.text()).strip()
+
+        username = ''
+        header_user = next(root.find_all(class_name='header-username'), None)
+        if header_user is not None:
+            for link in header_user.find_all('a'):
+                match = cls.pattern_html_user_profile_href.match(urlparse(link.attrs.get('href', '')).path)
+                if match is not None:
+                    username = unquote(match[1]).strip()
+                    break
+        if not username:
+            right_user = next(root.find_all(class_name='header-right-username'), None)
+            username = normalize_text(right_user).lstrip('@')
+
+        avatar_node = next(root.find_all('img', 'header-personal-avatar'), None)
+        avatar = ''
+        if avatar_node is not None:
+            avatar = (
+                avatar_node.attrs.get('src')
+                or avatar_node.attrs.get('data-src')
+                or avatar_node.attrs.get('data-original')
+                or ''
+            ).strip()
+
+        title = normalize_text(next(root.find_all(class_name='user-current-title'), None))
+        exp = normalize_text(next(root.find_all(class_name='header-profile-exp'), None))
+
+        rows: dict[str, str] = {}
+        for row_group in root.find_all(class_name='header-profile-rows'):
+            for row in row_group.find_all(class_name='header-profile-row'):
+                key = normalize_text(next(row.find_all(class_name='header-profile-row-name'), None))
+                if not key or key in cls.USER_PROFILE_EXCLUDED_KEYS:
+                    continue
+                val = normalize_text(next(row.find_all(class_name='header-profile-row-value'), None))
+                rows[key] = val
+
+        return {
+            'username': username,
+            'avatar': avatar,
+            'title': title,
+            'exp': exp,
+            'rows': rows,
+        }
+
+    @classmethod
+    def parse_api_to_watch_list(cls,
+                                data: dict[str, Any] | list[Any],
+                                page_number: int | None = None,
+                                ) -> JmWatchListPage:
+        """
+        解析移动端 /watch_list 接口响应为 JmWatchListPage。
+        兼容列表直出与 {'list', 'total'} 字典两种响应形态。
+        """
+        if isinstance(data, list):
+            items = data
+            total = len(items)
+        else:
+            items = data.get('list') or []
+            raw_total = data.get('total')
+            total = int(raw_total) if raw_total is not None and str(raw_total) != '' else len(items)
+        content = cls.adapt_content(items)
+        return JmWatchListPage(content, total, page_number)
+
+    @classmethod
+    def parse_api_to_album_tracking(cls,
+                                    data: dict[str, Any] | list[Any],
+                                    page_number: int | None = None,
+                                    ) -> JmTrackingPage:
+        """
+        解析移动端 /album_tracking 接口响应为 JmTrackingPage。
+        兼容 item / list / content 条目键与 totalCnt / total 总数键。
+        """
+        if isinstance(data, list):
+            items = data
+            total = len(items)
+        else:
+            items = data.get('item') or data.get('list') or data.get('content') or []
+            raw_total = data.get('totalCnt') if data.get('totalCnt') is not None else data.get('total')
+            total = int(raw_total) if raw_total is not None and str(raw_total) != '' else len(items)
+        content = cls.adapt_content(items)
+        return JmTrackingPage(content, total, page_number)
+
+    @classmethod
+    def parse_api_to_user_profile(cls, data: dict[str, Any]) -> dict[str, Any]:
+        """
+        解析移动端 /useredit/<uid> 接口返回的用户资料字典，剔除密码相关敏感字段。
+        """
+        raw = data.src_dict if isinstance(data, AdvancedDict) else data
+        ExceptionTool.require_true(isinstance(raw, dict), f'用户资料响应格式异常: {type(raw)}')
+        return {
+            key: value
+            for key, value in raw.items()
+            if key not in cls.USER_PROFILE_EXCLUDED_KEYS
+        }
+
+    @classmethod
+    def parse_api_to_favorite_tags(cls, data: dict[str, Any] | list[Any]) -> list[str]:
+        """
+        解析移动端 /tags_favorite 接口返回的收藏标签列表，提取并去除空白标签项。
+        """
+        raw_list = data if isinstance(data, list) else (data.get('list') or [])
+        tags = []
+        for item in raw_list:
+            if isinstance(item, dict):
+                tag = str(item.get('tag') or item.get('name') or '').strip()
+            else:
+                tag = str(item).strip()
+            if tag:
+                tags.append(tag)
+        return tags
+
+    @classmethod
+    def adapt_content(cls, content):
+        albums = []
+        for item in content:
+            if isinstance(item, AdvancedDict):
+                item = item.src_dict
+            item.setdefault('tags', [])
+            albums.append((str(item['id']), item))
+        return albums
 
 
 class JmApiAdaptTool:

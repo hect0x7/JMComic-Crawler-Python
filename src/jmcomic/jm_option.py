@@ -255,14 +255,14 @@ class JmOption:
             if not cookies:
                 data['cookies'] = None
 
-    def deconstruct_auth(self) -> Dict:
+    def deconstruct_auth(self) -> dict:
         """
-        导出 auth：不包含运行时登录态（cookies、user_id）。
+        导出 auth：不包含运行时登录态（cookies、user_id、jwt_token）。
         """
         return {
             k: v
             for k, v in self.auth.src_dict.items()
-            if k not in ('cookies', 'user_id')
+            if k not in ('cookies', 'user_id', 'jwt_token')
         }
 
     def copy_option(self):
@@ -603,7 +603,7 @@ class JmOption:
             domain_retry_strategy=domain_retry_strategy,
         )
         client._username = self.auth.get('username')
-        client._user_id = self.auth.get('user_id')
+        client._user_id, client._jwt_token = self._resolve_api_identity(explicit_cookies)
 
         # enable cache
         CacheRegistry.enable_client_cache_on_condition(self, client, cache)
@@ -630,10 +630,21 @@ class JmOption:
                 merged.update(raw)
         return merged
 
+    def _resolve_api_identity(self, cookies: dict | None) -> tuple[str | None, str | None]:
+        """
+        移动端用户 ID 和 JWT 只属于当前会话。
+        显式替换 AVS 时不继承这两项，补充普通 Cookie 不影响登录态。
+        """
+        if cookies and AbstractJmClient._overrides_avs(cookies, self.resolve_auth_cookies()):
+            return None, None
+        return self.auth.get('user_id'), self.auth.get('jwt_token')
+
     def _is_auth_logged_in(self, is_api: bool) -> bool:
         if not self.auth.get('cookies'):
             return False
         if is_api:
+            # 仅要求 user_id 而非强校验 jwt_token，兼容只手动配置 auth.cookies + auth.user_id 的老用户配置；
+            # 经 login_with_option_auth(_async) 登录时会自动写入并透传 jwt_token。
             return self.auth.get('user_id') is not None
         return bool(self.auth.get('username'))
 
@@ -651,7 +662,7 @@ class JmOption:
                                client=None,
                                ):
         """
-        使用 option.auth 的账号密码执行同步登录，并将登录态（cookies、user_id）写回 option.auth。
+        使用 option.auth 的账号密码执行同步登录，并将登录态（cookies、user_id、jwt_token）写回 option.auth。
         默认幂等（force=False）：若当前目标端所需的登录态已就绪，则直接跳过网络请求。
         优先级：若传入 client，则直接使用该 client 执行登录并同步登录态（忽略 impl）；
         未传入 client 时，按 impl（默认 option.client.impl）新建临时客户端执行登录。
@@ -679,11 +690,7 @@ class JmOption:
                 return None
             login_client = client if client is not None else self.new_jm_client(impl=target_impl, cache=False)
             resp = login_client.login(u, p)
-            # noinspection PyProtectedMember
-            self.update_auth(
-                cookies=dict(login_client['cookies']),
-                user_id=login_client._user_id,
-            )
+            self._set_auth(login_client['cookies'], login_client._user_id, login_client._jwt_token)
             self.sync_client_auth(client)
             return resp
 
@@ -693,7 +700,7 @@ class JmOption:
                                            client=None,
                                            ):
         """
-        使用 option.auth 的账号密码执行异步登录，并将登录态（cookies、user_id）写回 option.auth。
+        使用 option.auth 的账号密码执行异步登录，并将登录态（cookies、user_id、jwt_token）写回 option.auth。
         默认幂等（force=False）：若当前目标端所需的登录态已就绪，则直接跳过网络请求。
         优先级：若传入 client，则直接使用该 client 执行登录并保留现有连接池（忽略 impl）；
         未传入 client 时，按 impl（默认 option.client.impl）新建临时异步客户端并在登录后关闭。
@@ -717,11 +724,7 @@ class JmOption:
                 return None
             try:
                 resp = await login_client.login(u, p)
-                # noinspection PyProtectedMember
-                self.update_auth(
-                    cookies=dict(login_client['cookies']),
-                    user_id=login_client._user_id,
-                )
+                self._set_auth(login_client['cookies'], login_client._user_id, login_client._jwt_token)
             finally:
                 if temp_client is not None:
                     await temp_client.close()
@@ -735,11 +738,16 @@ class JmOption:
         """
         if client is None:
             return client
+        if isinstance(client, PhotoConcurrentFetcherProxy):
+            # 代理把请求交给内层客户端，登录态也要写到同一个实例。
+            self.sync_client_auth(client.client)
+            return client
         merged_cookies = self.resolve_auth_cookies()
         if merged_cookies:
             client['cookies'] = merged_cookies
         client._username = self.auth.get('username')
         client._user_id = self.auth.get('user_id')
+        client._jwt_token = self.auth.get('jwt_token')
         return client
 
     def _sync_cached_client_auth(self):
@@ -748,16 +756,26 @@ class JmOption:
             self.sync_client_auth(cached_client)
 
     def update_auth(self,
-                    cookies: Optional[dict] = None,
-                    user_id: Optional[str] = None,
+                    cookies: dict | None = None,
+                    user_id: str | None = None,
+                    jwt_token: str | None = None,
                     ):
+        old_id, old_token = self._resolve_api_identity(cookies)
+        self._set_auth(
+            cookies,
+            old_id if user_id is None else user_id,
+            old_token if jwt_token is None else jwt_token,
+        )
+
+    def _set_auth(self, cookies: dict | None, user_id: str | None, jwt_token: str | None):
+        """
+        合并 Cookie，完整替换移动端身份，再刷新已缓存的客户端。
+        登录成功时以本次结果为准，网页端登录或移动端未返回的字段直接清空。
+        """
         if cookies is not None:
-            if not self.auth.get('cookies'):
-                self.auth.cookies = dict(cookies)
-            else:
-                self.auth.cookies.src_dict.update(cookies)
-        if user_id is not None:
-            self.auth.user_id = str(user_id)
+            self.auth.cookies = {**(self.auth.get('cookies') or {}), **cookies}
+        self.auth.user_id = str(user_id) if user_id is not None else None
+        self.auth.jwt_token = str(jwt_token) if jwt_token else None
         self._sync_cached_client_auth()
 
     def update_cookies(self, cookies: dict):

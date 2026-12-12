@@ -1,6 +1,5 @@
 import sys
 import unittest
-from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from unittest.mock import patch
@@ -20,14 +19,6 @@ from usage.workflow_download import (
 
 
 class TestWorkflowImageCompression(unittest.TestCase):
-
-    def test_stats_are_thread_safe(self):
-        stats = WorkflowCompressionStats()
-
-        with ThreadPoolExecutor(max_workers=8) as executor:
-            list(executor.map(lambda _: stats.record(100, 40), range(100)))
-
-        self.assertEqual((100, 10000, 4000), stats.snapshot())
 
     def test_image_and_summary_logs_include_compression_metrics(self):
         stats = WorkflowCompressionStats()

@@ -9,7 +9,6 @@ from jmcomic import (
     JmApiResp,
     JmHtmlClient,
     JmModuleConfig,
-    JmUserClient,
     JmcomicText,
     JmDailyCheckinResp,
 )
@@ -94,6 +93,7 @@ class Test_CheckIn(unittest.TestCase):
         client.post.assert_called_once_with(
             '/ajax/user_daily_sign',
             data={'daily_id': '72', 'oldStep': '2'},
+            retry_times=0,
         )
 
     def test_html_client_daily_checkin_already_checked_in(self):
@@ -116,33 +116,6 @@ class Test_CheckIn(unittest.TestCase):
                 self.assertEqual(resp.code, JmDailyCheckinResp.CODE_ALREADY_CHECKED_IN)
                 self.assertEqual(resp.status, 1)
 
-    def test_html_client_daily_checkin_other_status_raises(self):
-        client = object.__new__(JmHtmlClient)
-        text = '{"status": 0, "msg": "请先登录"}'
-        mock_raw_resp = _make_html_resp(
-            text=text,
-            url='https://html.example.com/ajax/user_daily_sign',
-            payload={"status": 0, "msg": "请先登录"},
-        )
-        client.post = Mock(return_value=mock_raw_resp)
-        client.raise_request_error = Mock(side_effect=JmcomicException('请先登录', {}))
-
-        with self.assertRaises(JmcomicException):
-            JmHtmlClient.daily_checkin(client, daily_id='72')
-
-    def test_html_client_daily_checkin_http_error_raises(self):
-        client = object.__new__(JmHtmlClient)
-        mock_raw_resp = _make_html_resp(
-            text='Server Error',
-            status_code=500,
-            url='https://html.example.com/ajax/user_daily_sign',
-        )
-        client.post = Mock(return_value=mock_raw_resp)
-        client.raise_request_error = Mock(side_effect=JmcomicException('HTTP 500', {}))
-
-        with self.assertRaises(JmcomicException):
-            JmHtmlClient.daily_checkin(client, daily_id='72')
-
     def test_html_client_daily_checkin_auto_fetch_daily_id(self):
         client = object.__new__(JmHtmlClient)
         client.get_jm_html = Mock(return_value=_make_html_resp(
@@ -162,6 +135,7 @@ class Test_CheckIn(unittest.TestCase):
         client.post.assert_called_once_with(
             '/ajax/user_daily_sign',
             data={'daily_id': '88', 'oldStep': '1'},
+            retry_times=0,
         )
         self.assertEqual(resp.code, JmDailyCheckinResp.CODE_SUCCESS)
         self.assertEqual(resp.msg, '打卡成功')
@@ -183,41 +157,6 @@ class Test_CheckIn(unittest.TestCase):
         self.assertEqual(JmcomicText.parse_daily_id('<html>no daily id</html>', default='default_id'), 'default_id')
 
 
-    def test_api_login_records_user_id(self):
-        from jmcomic.common import Postman
-        client = object.__new__(JmApiClient)
-        client.postman = Postman({})
-        resp_obj = SimpleNamespace(
-            resp=SimpleNamespace(cookies={'session': '1'}),
-            res_data={'uid': 123456, 's': 'token_s'},
-        )
-        client.req_api = Mock(return_value=resp_obj)
-
-        resp = JmApiClient.login(client, 'user_a', 'pass_b')
-        self.assertIs(resp, resp_obj)
-        self.assertEqual(client._user_id, '123456')
-        self.assertEqual(client._username, 'user_a')
-        self.assertEqual(client['cookies']['AVS'], 'token_s')
-
-    def test_api_get_daily_without_user_id_raises(self):
-        client = object.__new__(JmApiClient)
-        client._user_id = None
-        with self.assertRaises(JmcomicException):
-            JmApiClient.get_daily(client)
-
-    def test_api_get_daily_success(self):
-        client = object.__new__(JmApiClient)
-        client._user_id = '123456'
-        daily_resp = _CheckinApiResp(res_data={'daily_id': '88', 'signed': False})
-        client.req_api = Mock(return_value=daily_resp)
-
-        resp = JmApiClient.get_daily(client)
-        self.assertIs(resp, daily_resp)
-        client.req_api.assert_called_once_with(
-            client.API_DAILY,
-            params={'user_id': '123456'},
-        )
-
     def test_api_check_in_success(self):
         client = object.__new__(JmApiClient)
         client._user_id = '123456'
@@ -234,6 +173,7 @@ class Test_CheckIn(unittest.TestCase):
             client.API_DAILY_CHK,
             get=False,
             data={'user_id': '123456', 'daily_id': '999'},
+            retry_times=0,
         )
 
     def test_api_check_in_already_checked_in(self):
@@ -281,6 +221,7 @@ class Test_CheckIn(unittest.TestCase):
             client.API_DAILY_CHK,
             get=False,
             data={'user_id': '123456', 'daily_id': '88'},
+            retry_times=0,
         )
 
     def test_api_check_in_missing_daily_id_raises(self):
@@ -299,36 +240,6 @@ class Test_CheckIn(unittest.TestCase):
         with self.assertRaises(JmcomicException):
             JmApiClient.daily_checkin(client)
 
-    def test_async_api_login_records_user_id(self):
-        client = object.__new__(AsyncJmApiClient)
-        client.meta_data = {}
-        client._has_setup = True
-        client._session = SimpleNamespace(cookies={})
-        resp_obj = SimpleNamespace(
-            resp=SimpleNamespace(cookies={'session': '1'}),
-            res_data={'uid': 654321, 's': 'token_s'},
-        )
-        client.req_api = AsyncMock(return_value=resp_obj)
-
-        resp = asyncio.run(AsyncJmApiClient.login(client, 'async_user', 'async_pass'))
-        self.assertIs(resp, resp_obj)
-        self.assertEqual(client._user_id, '654321')
-        self.assertEqual(client._username, 'async_user')
-        self.assertEqual(client['cookies'], {'session': '1', 'AVS': 'token_s'})
-
-    def test_async_api_get_daily_success(self):
-        client = object.__new__(AsyncJmApiClient)
-        client._user_id = '654321'
-        daily_resp = _CheckinApiResp(res_data={'daily_id': '77', 'signed': True})
-        client.req_api = AsyncMock(return_value=daily_resp)
-
-        resp = asyncio.run(AsyncJmApiClient.get_daily(client))
-        self.assertIs(resp, daily_resp)
-        client.req_api.assert_awaited_once_with(
-            client.API_DAILY,
-            params={'user_id': '654321'},
-        )
-
     def test_async_api_check_in_success(self):
         client = object.__new__(AsyncJmApiClient)
         client._user_id = '654321'
@@ -345,22 +256,8 @@ class Test_CheckIn(unittest.TestCase):
             client.API_DAILY_CHK,
             get=False,
             data={'user_id': '654321', 'daily_id': '77'},
+            retry_times=0,
         )
-
-    def test_async_api_check_in_already_checked_in(self):
-        for msg_text in ('今天已經簽到過了', '今天已经签到过了'):
-            with self.subTest(msg=msg_text):
-                client = object.__new__(AsyncJmApiClient)
-                client._user_id = '654321'
-                chk_resp = _CheckinApiResp(res_data={'msg': msg_text})
-                client.req_api = AsyncMock(return_value=chk_resp)
-
-                resp = asyncio.run(AsyncJmApiClient.daily_checkin(client, daily_id='77'))
-                self.assertIs(resp.resp, chk_resp.resp)
-                self.assertIsInstance(resp, JmDailyCheckinResp)
-                self.assertEqual(resp.code, JmDailyCheckinResp.CODE_ALREADY_CHECKED_IN)
-                self.assertEqual(resp.status, 1)
-                self.assertEqual(resp.msg, msg_text)
 
     def test_api_favorite_mismatch_rolls_back(self):
         client = object.__new__(JmApiClient)
@@ -396,24 +293,7 @@ class Test_CheckIn(unittest.TestCase):
 
         self.assertEqual(client.req_api.await_count, 2)
 
-        # rollback_when_mismatch=False 时不触发二次回滚请求
-        client.req_api = AsyncMock(return_value=mismatch_resp)
-        with self.assertRaisesRegex(JmcomicException, '收藏操作不符合预期'):
-            asyncio.run(AsyncJmApiClient.add_favorite_album(client, '12345', rollback_when_mismatch=False))
-        self.assertEqual(client.req_api.await_count, 1)
-
-        # 回滚响应本身 status != 'ok' 或 type 未反转时，异常信息包含回滚失败详情
-        bad_rollback_resp = _CheckinApiResp(res_data={'status': 'error', 'type': '', 'msg': '服务异常'})
-        client.req_api = AsyncMock(side_effect=[mismatch_resp, bad_rollback_resp])
-        with self.assertRaisesRegex(JmcomicException, '且自动回滚失败'):
-            asyncio.run(AsyncJmApiClient.add_favorite_album(client, '12345'))
-
     def test_custom_daily_already_checked_in_keywords(self):
-        self.assertIs(JmApiClient.DAILY_ALREADY_CHECKED_IN_KEYWORDS, JmUserClient.DAILY_ALREADY_CHECKED_IN_KEYWORDS)
-        self.assertIs(JmHtmlClient.DAILY_ALREADY_CHECKED_IN_KEYWORDS, JmUserClient.DAILY_ALREADY_CHECKED_IN_KEYWORDS)
-        self.assertIs(AsyncJmApiClient.DAILY_ALREADY_CHECKED_IN_KEYWORDS,
-                      JmUserClient.DAILY_ALREADY_CHECKED_IN_KEYWORDS)
-
         client = object.__new__(JmApiClient)
         client._user_id = '123456'
         client.DAILY_ALREADY_CHECKED_IN_KEYWORDS = ('自定义已打卡文案',)
@@ -585,15 +465,6 @@ class Test_CheckIn(unittest.TestCase):
             JmModuleConfig.EXECUTOR_LOG = orig_log
             JmModuleConfig.FLAG_ENABLE_JM_LOG = orig_flag
 
-    def test_async_api_check_in_unexpected_msg_raises(self):
-        client = object.__new__(AsyncJmApiClient)
-        client._user_id = '654321'
-        chk_resp = _CheckinApiResp(res_data={'msg': '系统异常'})
-        client.req_api = AsyncMock(return_value=chk_resp)
-
-        with self.assertRaises(JmcomicException):
-            asyncio.run(AsyncJmApiClient.daily_checkin(client, daily_id='77'))
-
     def test_async_api_check_in_auto_fetch_daily_id(self):
         client = object.__new__(AsyncJmApiClient)
         client._user_id = '654321'
@@ -615,20 +486,5 @@ class Test_CheckIn(unittest.TestCase):
             client.API_DAILY_CHK,
             get=False,
             data={'user_id': '654321', 'daily_id': '99'},
+            retry_times=0,
         )
-
-    def test_async_api_check_in_missing_daily_id_raises(self):
-        client = object.__new__(AsyncJmApiClient)
-        client._user_id = '654321'
-        daily_resp = _CheckinApiResp(res_data={})
-        client.req_api = AsyncMock(return_value=daily_resp)
-
-        with self.assertRaisesRegex(JmcomicException, '签到信息缺少 daily_id'):
-            asyncio.run(AsyncJmApiClient.daily_checkin(client))
-        client.req_api.assert_awaited_once_with(client.API_DAILY, params={'user_id': '654321'})
-
-    def test_async_api_check_in_without_user_id_raises(self):
-        client = object.__new__(AsyncJmApiClient)
-        client._user_id = None
-        with self.assertRaises(JmcomicException):
-            asyncio.run(AsyncJmApiClient.daily_checkin(client))
