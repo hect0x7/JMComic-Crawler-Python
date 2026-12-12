@@ -78,6 +78,7 @@ def default_jm_logging(topic: str, msg, e: BaseException | None = None):
 class JmMagicConstants:
     # 搜索参数-排序
     ORDER_BY_LATEST = 'mr'
+    ORDER_BY_OLD = 'old'  # 最旧排序，仅移动端 API 搜索生效
     ORDER_BY_VIEW = 'mv'
     ORDER_BY_PICTURE = 'mp'
     ORDER_BY_LIKE = 'tf'
@@ -106,33 +107,63 @@ class JmMagicConstants:
     CATEGORY_SHORT = 'short'  # 短篇
     CATEGORY_ANOTHER = 'another'  # 其他
     CATEGORY_HANMAN = 'hanman'  # 韩漫
-    CATEGORY_MEIMAN = 'meiman'  # 美漫
-    CATEGORY_DOUJIN_COSPLAY = 'doujin_cosplay'  # cosplay
+    CATEGORY_MEIMAN = 'meiman'  # 美漫 / 英文站（现行）
+    CATEGORY_ANOTHER_COSPLAY = 'another_cosplay'  # cosplay（移动端API现行；网页端请用 CATEGORY_ANOTHER + SUB_ANOTHER_COSPLAY）
+    CATEGORY_DOUJIN_COSPLAY = 'doujin_cosplay'  # cosplay（历史slug，移动端已回退为doujin，建议改用 CATEGORY_ANOTHER_COSPLAY）
     CATEGORY_3D = '3D'  # 3D
-    CATEGORY_ENGLISH_SITE = 'english_site'  # 英文站
+    CATEGORY_ENGLISH_SITE = 'english_site'  # 英文站（历史slug，已回退为全部，建议改用 CATEGORY_MEIMAN）
 
     # 副分类
     SUB_CHINESE = 'chinese'  # 汉化，通用副分类
     SUB_JAPANESE = 'japanese'  # 日语，通用副分类
+    SUB_NO_MOSAIC = 'no_mosaic'  # 禁漫去码，通用副分类
+    SUB_COLORING = 'coloring'  # 禁漫上色，通用副分类
 
     # 其他类（CATEGORY_ANOTHER）的副分类
     SUB_ANOTHER_OTHER = 'other'  # 其他漫画
     SUB_ANOTHER_3D = '3d'  # 3D
     SUB_ANOTHER_COSPLAY = 'cosplay'  # cosplay
 
-    # 同人（SUB_CHINESE）的副分类
+    # 同人（CATEGORY_DOUJIN）的副分类
     SUB_DOUJIN_CG = 'CG'  # CG
     SUB_DOUJIN_CHINESE = SUB_CHINESE
     SUB_DOUJIN_JAPANESE = SUB_JAPANESE
+    SUB_DOUJIN_NO_MOSAIC = SUB_NO_MOSAIC
+    SUB_DOUJIN_COLORING = SUB_COLORING
 
     # 短篇（CATEGORY_SHORT）的副分类
     SUB_SHORT_CHINESE = SUB_CHINESE
     SUB_SHORT_JAPANESE = SUB_JAPANESE
+    SUB_SHORT_NO_MOSAIC = SUB_NO_MOSAIC
+    SUB_SHORT_COLORING = SUB_COLORING
 
     # 单本（CATEGORY_SINGLE）的副分类
     SUB_SINGLE_CHINESE = SUB_CHINESE
     SUB_SINGLE_JAPANESE = SUB_JAPANESE
-    SUB_SINGLE_YOUTH = 'youth'
+    SUB_SINGLE_YOUTH = 'youth'  # 青年漫
+    SUB_SINGLE_NO_MOSAIC = SUB_NO_MOSAIC
+    SUB_SINGLE_COLORING = SUB_COLORING
+
+    # 韩漫（CATEGORY_HANMAN）的副分类
+    SUB_HANMAN_CHINESE = SUB_CHINESE
+
+    # 美漫（CATEGORY_MEIMAN）的副分类
+    SUB_MEIMAN_18SCAN = '18scan'
+    SUB_MEIMAN_MANHWA = 'manhwa'
+    SUB_MEIMAN_COMIC = 'comic'
+    SUB_MEIMAN_OTHER = 'other'
+    SUB_MEIMAN_IRODORI = 'irodori'  # 仅移动端 API 生效
+    SUB_MEIMAN_FAKKU = 'fakku'  # 仅移动端 API 生效
+
+    # 每周连载更新（/serialization）
+    SERIALIZATION_TYPE_ALL = 'all'
+    SERIALIZATION_TYPE_MANGA = 'manga'
+    SERIALIZATION_TYPE_HANMAN = 'hanman'
+    SERIALIZATION_DATE_FINISHED = '0'
+
+    # 每周必看分类（/week）
+    WEEK_TYPE_MANGA = 'manga'  # 日漫
+    WEEK_TYPE_ANOTHER = 'another'  # 其他
 
     # 图片分割参数
     SCRAMBLE_220980 = 220980
@@ -173,6 +204,10 @@ class JmModuleConfig:
     # 分页大小
     PAGE_SIZE_SEARCH = 80
     PAGE_SIZE_FAVORITE = 20
+    PAGE_SIZE_WATCH_LIST = 20
+    PAGE_SIZE_TRACKING = 20
+    PAGE_SIZE_WEEK = 20
+    PAGE_SIZE_SERIALIZATION = 40
 
     # 图片分隔相关
     SCRAMBLE_CACHE = {}
@@ -520,6 +555,7 @@ class JmModuleConfig:
             'password': None,
             'cookies': None,
             'user_id': None,
+            'jwt_token': None,
         },
         'dir_rule': {'rule': 'Bd / Pname', 'base_dir': None, 'normalize_zh': None},
         'download': {

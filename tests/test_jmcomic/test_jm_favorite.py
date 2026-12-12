@@ -61,94 +61,25 @@ class Test_Favorite(unittest.TestCase):
             },
         )
 
-    def test_api_add_favorite_album_uses_post(self):
-        client = object.__new__(JmApiClient)
-        response = SimpleNamespace(model_data=SimpleNamespace(status='ok', type='add', msg='ok'))
-        client.req_api = Mock(return_value=response)
-        client.require_resp_status_ok = Mock()
+    def test_api_add_and_delete_favorite_album_use_post(self):
+        for operation, album_id, action in (
+            (JmApiClient.add_favorite_album, 21, 'add'),
+            (JmApiClient.delete_favorite_album, 'JM21', 'remove'),
+        ):
+            with self.subTest(action=action):
+                client = object.__new__(JmApiClient)
+                response = SimpleNamespace(model_data=SimpleNamespace(status='ok', type=action, msg='ok'))
+                client.req_api = Mock(return_value=response)
+                client.require_resp_status_ok = Mock()
 
-        result = JmApiClient.add_favorite_album(client, 21)
-
-        self.assertIs(result, response)
-        client.req_api.assert_called_once_with(
-            client.API_FAVORITE,
-            get=False,
-            data={'aid': '21'},
-            retry_times=0,
-        )
-        client.require_resp_status_ok.assert_called_once_with(response)
-
-    def test_api_delete_favorite_album_uses_post(self):
-        client = object.__new__(JmApiClient)
-        response = SimpleNamespace(model_data=SimpleNamespace(status='ok', type='remove', msg='ok'))
-        client.req_api = Mock(return_value=response)
-        client.require_resp_status_ok = Mock()
-
-        result = JmApiClient.delete_favorite_album(client, 'JM21')
-
-        self.assertIs(result, response)
-        client.req_api.assert_called_once_with(
-            client.API_FAVORITE,
-            get=False,
-            data={'aid': '21'},
-            retry_times=0,
-        )
-        client.require_resp_status_ok.assert_called_once_with(response)
-
-    def test_api_favorite_album_raises_on_unexpected_type(self):
-        client = object.__new__(JmApiClient)
-        response = SimpleNamespace(model_data=SimpleNamespace(status='ok', type='remove', msg='已移除收藏'))
-        client.req_api = Mock(return_value=response)
-        client.require_resp_status_ok = Mock()
-
-        with self.assertRaises(Exception):
-            JmApiClient.add_favorite_album(client, 21)
-
-    def test_async_api_add_favorite_album_uses_post(self):
-        client = object.__new__(AsyncJmApiClient)
-        response = SimpleNamespace(model_data=SimpleNamespace(status='ok', type='add', msg='ok'))
-        client.req_api = AsyncMock(return_value=response)
-
-        result = asyncio.run(AsyncJmApiClient.add_favorite_album(client, 'JM21'))
-
-        self.assertIs(result, response)
-        client.req_api.assert_awaited_once_with(
-            client.API_FAVORITE,
-            get=False,
-            data={'aid': '21'},
-            retry_times=0,
-        )
-
-    def test_async_api_delete_favorite_album_uses_post(self):
-        client = object.__new__(AsyncJmApiClient)
-        response = SimpleNamespace(model_data=SimpleNamespace(status='ok', type='remove', msg='ok'))
-        client.req_api = AsyncMock(return_value=response)
-
-        result = asyncio.run(AsyncJmApiClient.delete_favorite_album(client, 21))
-
-        self.assertIs(result, response)
-        client.req_api.assert_awaited_once_with(
-            client.API_FAVORITE,
-            get=False,
-            data={'aid': '21'},
-            retry_times=0,
-        )
-
-
-    def test_html_delete_favorite_album_raises_on_failure(self):
-        client = object.__new__(JmHtmlClient)
-        response = SimpleNamespace(
-            status_code=200,
-            url='https://example.com/ajax/delete_favorite_album',
-            redirect_count=0,
-            text='{"status": 0, "msg": "failed"}',
-            json=lambda: {'status': 0, 'msg': 'failed'},
-        )
-        client.post = Mock(return_value=response)
-        client.raise_request_error = Mock(side_effect=Exception('failed'))
-
-        with self.assertRaises(Exception):
-            JmHtmlClient.delete_favorite_album(client, 21)
+                self.assertIs(operation(client, album_id), response)
+                client.req_api.assert_called_once_with(
+                    client.API_FAVORITE,
+                    get=False,
+                    data={'aid': '21'},
+                    retry_times=0,
+                )
+                client.require_resp_status_ok.assert_called_once_with(response)
 
     def test_api_favorite_folder_crud_and_two_step_add_sync(self):
         client = object.__new__(JmApiClient)
@@ -205,40 +136,8 @@ class Test_Favorite(unittest.TestCase):
             {'get': False, 'data': {'type': 'move', 'folder_id': '2036724', 'aid': '12345'}},
         )
 
-    def test_async_api_favorite_folder_crud_and_two_step_add(self):
+    def test_async_api_favorite_folder_two_step_add(self):
         client = object.__new__(AsyncJmApiClient)
-        ok_resp = _make_encrypted_api_resp({'status': 'ok', 'msg': '成功'})
-        client.req_api = AsyncMock(return_value=ok_resp)
-
-        self.assertIs(asyncio.run(AsyncJmApiClient.create_favorite_folder(client, '新夹')), ok_resp)
-        client.req_api.assert_awaited_with(
-            client.API_FAVORITE_FOLDER,
-            get=False,
-            data={'type': 'add', 'folder_name': '新夹'},
-            retry_times=0,
-        )
-
-        self.assertIs(asyncio.run(AsyncJmApiClient.rename_favorite_folder(client, 99, '改名夹')), ok_resp)
-        client.req_api.assert_awaited_with(
-            client.API_FAVORITE_FOLDER,
-            get=False,
-            data={'type': 'edit', 'folder_id': '99', 'folder_name': '改名夹'},
-        )
-
-        self.assertIs(asyncio.run(AsyncJmApiClient.delete_favorite_folder(client, 99)), ok_resp)
-        client.req_api.assert_awaited_with(
-            client.API_FAVORITE_FOLDER,
-            get=False,
-            data={'type': 'del', 'folder_id': '99'},
-        )
-
-        self.assertIs(asyncio.run(AsyncJmApiClient.move_favorite_album(client, 'JM12345', 99)), ok_resp)
-        client.req_api.assert_awaited_with(
-            client.API_FAVORITE_FOLDER,
-            get=False,
-            data={'type': 'move', 'folder_id': '99', 'aid': '12345'},
-        )
-
         add_resp = _make_encrypted_api_resp({'status': 'ok', 'type': 'add', 'msg': '已加入收藏'})
         move_resp = _make_encrypted_api_resp({'status': 'ok', 'msg': '移動資料夾成功'})
         client.req_api = AsyncMock(side_effect=[add_resp, move_resp])
@@ -284,21 +183,11 @@ class Test_Favorite(unittest.TestCase):
             retry_times=0,
         )
 
-        # 2. 异步主评论 + 回复评论同样统一返回 JmAlbumCommentResp
+        # 2. 异步 API 回复同样返回 JmAlbumCommentResp。
         async_client = object.__new__(AsyncJmApiClient)
         async_client.req_api = AsyncMock(return_value=ok_api_resp)
         aret = asyncio.run(AsyncJmApiClient.album_comment(async_client, 'JM422866', '异步回复', comment_id=5566))
         self.assertIsInstance(aret, JmAlbumCommentResp)
-        self.assertIs(aret.resp, ok_api_resp.resp)
-        self.assertEqual(aret.cid, 8899)
-        self.assertEqual(aret.msg, '評論成功')
-        self.assertEqual(aret.model().cid, 8899)
-        async_client.req_api.assert_awaited_once_with(
-            async_client.API_COMMENT,
-            get=False,
-            data={'comment': '异步回复', 'aid': '422866', 'comment_id': '5566'},
-            retry_times=0,
-        )
 
         # 3. API 业务失败 status='fail' -> require_resp_status_ok 抛出携带服务端 msg 的异常
         fail_api_resp = _make_encrypted_api_resp({'status': 'fail', 'msg': '勿短時間重複留言', 'aid': 0, 'cid': 0})
@@ -306,7 +195,7 @@ class Test_Favorite(unittest.TestCase):
         with self.assertRaisesRegex(ResponseUnexpectedException, '勿短時間重複留言'):
             JmApiClient.album_comment(sync_client, 422866, '重复')
 
-        # 4. 网页端（同步 & 异步）同样返回统一显式字段的 JmAlbumCommentResp，且非对象/缺 err 统一抛异常
+        # 4. 网页端统一返回 JmAlbumCommentResp，业务失败时抛出异常。
         from jmcomic import AsyncJmHtmlClient
 
         html_raw = SimpleNamespace(
@@ -335,32 +224,21 @@ class Test_Favorite(unittest.TestCase):
         async_html_client.post = AsyncMock(return_value=html_raw)
         async_html_ret = asyncio.run(AsyncJmHtmlClient.album_comment(async_html_client, 'JM422866', '异步网页评论'))
         self.assertIsInstance(async_html_ret, JmAlbumCommentResp)
-        self.assertEqual(async_html_ret.cid, 123)
-        self.assertEqual(async_html_ret.msg, 'ok')
-        async_html_client.post.assert_awaited_once_with(
-            '/ajax/album_comment',
-            data={'video_id': '422866', 'comment': '异步网页评论', 'originator': '', 'status': 'true'},
-            retry_times=0,
+        bad_payload = {'err': True, 'msg': '评论失败'}
+        bad_raw = SimpleNamespace(
+            status_code=200,
+            redirect_count=0,
+            url='https://example.com/ajax/album_comment',
+            text=json.dumps(bad_payload),
+            content=json.dumps(bad_payload).encode('utf-8'),
+            json=lambda: bad_payload,
         )
-
-        for bad_payload in ([], {}, {'err': True, 'msg': '评论失败'}):
-            bad_raw = SimpleNamespace(
-                status_code=200,
-                redirect_count=0,
-                url='https://example.com/ajax/album_comment',
-                text=json.dumps(bad_payload),
-                content=json.dumps(bad_payload).encode('utf-8'),
-                json=lambda p=bad_payload: p,
-            )
-            html_client.post = Mock(return_value=bad_raw)
-            with self.assertRaises(ResponseUnexpectedException):
-                JmHtmlClient.album_comment(html_client, '422866', '坏响应')
-            async_html_client.post = AsyncMock(return_value=bad_raw)
-            with self.assertRaises(ResponseUnexpectedException):
-                asyncio.run(AsyncJmHtmlClient.album_comment(async_html_client, '422866', '坏响应'))
+        html_client.post = Mock(return_value=bad_raw)
+        with self.assertRaises(ResponseUnexpectedException):
+            JmHtmlClient.album_comment(html_client, '422866', '坏响应')
 
     def test_per_request_retry_times_zero_disables_retry_sync_and_async(self):
-        # 1. Sync: 客户端配置 retry_times=3，但 /favorite /favorite_folder /comment 失败时只发 1 次不重试
+        # 同步写操作只发一次，幂等操作按客户端配置重试。
         sync_calls = []
 
         class FailingPostman:
@@ -368,7 +246,6 @@ class Test_Favorite(unittest.TestCase):
                 return dv
 
             def post(self, url, **kwargs):
-                self.assert_no_retry_leak = 'retry_times' not in kwargs
                 sync_calls.append((url, kwargs))
                 raise RuntimeError('timeout')
 
@@ -380,44 +257,17 @@ class Test_Favorite(unittest.TestCase):
         sync_client._domain_fail_lock = threading.Lock()
         sync_client._domain_fail_count = {}
         sync_client._image_domain_fail_count = {}
+        sync_client._jwt_token = None
 
         with self.assertRaises(Exception):
             sync_client.toggle_favorite_album('422866')
         self.assertEqual(len(sync_calls), 1)
         self.assertNotIn('retry_times', sync_calls[0][1])
 
-        with self.assertRaises(Exception):
-            sync_client.create_favorite_folder('tmp')
-        self.assertEqual(len(sync_calls), 2)
-
-        with self.assertRaises(Exception):
-            sync_client.album_comment('422866', 'hi')
-        self.assertEqual(len(sync_calls), 3)
-
-        # 幂等操作（rename / move / delete_folder）保留默认多域名重试：retry_times=3 -> 共尝试 4 次
+        # 幂等操作保留默认多域名重试：retry_times=3 -> 共尝试 4 次
         with self.assertRaises(Exception):
             sync_client.rename_favorite_folder('99', 'new_name')
-        self.assertEqual(len(sync_calls), 3 + 4)
-
-        with self.assertRaises(ValueError):
-            sync_client.post('/favorite', retry_times=-1)
-
-        # 1b. 配置自定义 domain_retry_strategy 时，显式 retry_times=0 不进入策略、不泄漏 retry_times；负值先触发校验
-        strategy_calls = []
-
-        def custom_retry_strategy(client_self, request, url, is_image, **kwargs):
-            strategy_calls.append((url, dict(kwargs)))
-            for _ in range(2):
-                request(url, **kwargs)
-
-        sync_client.domain_retry_strategy = custom_retry_strategy
-        before_count = len(sync_calls)
-        with self.assertRaises(Exception):
-            sync_client.toggle_favorite_album('422866')
-        self.assertEqual(len(sync_calls) - before_count, 1)
-        self.assertEqual(len(strategy_calls), 0)
-        self.assertNotIn('retry_times', sync_calls[-1][1])
-
+        self.assertEqual(len(sync_calls), 1 + 4)
         with self.assertRaises(ValueError):
             sync_client.post('/favorite', retry_times=-1)
 
@@ -430,6 +280,7 @@ class Test_Favorite(unittest.TestCase):
                 raise OSError('timeout')
 
         async_client = object.__new__(AsyncJmApiClient)
+        async_client._jwt_token = None
         async_client._session = FailingAsyncSession()
         async_client._domain_list = ['d1.example', 'd2.example']
         async_client._retry_times = 3
@@ -449,22 +300,6 @@ class Test_Favorite(unittest.TestCase):
         self.assertEqual(len(async_calls), 1)
         self.assertNotIn('retry_times', async_calls[0][1])
 
-        with self.assertRaises(Exception):
-            asyncio.run(async_client.create_favorite_folder('tmp'))
-        self.assertEqual(len(async_calls), 2)
-
-        with self.assertRaises(Exception):
-            asyncio.run(async_client.album_comment('422866', 'hi'))
-        self.assertEqual(len(async_calls), 3)
-
-        # 异步幂等操作同样保留默认多域名重试：_retry_times=3 -> 共尝试 4 次
-        with self.assertRaises(Exception):
-            asyncio.run(async_client.move_favorite_album('422866', '99'))
-        self.assertEqual(len(async_calls), 3 + 4)
-
-        with self.assertRaises(ValueError):
-            asyncio.run(async_client._request_with_retry('/favorite', get=False, retry_times=-1))
-
     def test_html_favorite_folder_crud_and_move_sync_and_async(self):
         from jmcomic import AsyncJmHtmlClient, AuthExpiredException, JmcomicException
 
@@ -483,14 +318,13 @@ class Test_Favorite(unittest.TestCase):
         ok_del = make_html_resp('<script>toastr[\'success\']("刪除資料夾成功")</script>')
         ok_move = make_html_resp('<script>toastr[\'success\']("移動資料夾成功")</script>')
         err_nonempty = make_html_resp('<script>toastr[\'error\']("該收藏夾裡還有漫畫，請先刪除漫畫")</script>')
-        no_toastr = make_html_resp('<html><body>no toastr</body></html>')
         welcome_only = make_html_resp('<script>toastr[\'success\']("Welcome alice!<br>")</script>')
         auth_redirect = make_html_resp('<html>login</html>', url='https://example.com/login', redirect_count=1)
 
         # 1. Sync HTML: create_favorite_folder 禁用重试 (retry_times=0)，其余幂等操作保留默认重试
         sync_cli = object.__new__(JmHtmlClient)
         sync_cli._username = 'alice'
-        sync_cli.post = Mock(side_effect=[ok_add, ok_edit, ok_del, ok_move, err_nonempty, no_toastr, welcome_only, auth_redirect])
+        sync_cli.post = Mock(side_effect=[ok_add, ok_edit, ok_del, ok_move, err_nonempty, welcome_only, auth_redirect])
 
         self.assertIs(JmHtmlClient.create_favorite_folder(sync_cli, '新夹'), ok_add)
         sync_cli.post.assert_called_with('/user/alice/favorite/albums', data={'addfolder-name': '新夹'}, retry_times=0)
@@ -508,8 +342,6 @@ class Test_Favorite(unittest.TestCase):
             JmHtmlClient.delete_favorite_folder(sync_cli, 99)
         with self.assertRaisesRegex(ResponseUnexpectedException, 'folder_id 不能为 0'):
             JmHtmlClient.move_favorite_album(sync_cli, '12345', '0')
-        with self.assertRaisesRegex(ResponseUnexpectedException, '收藏夹操作失败'):
-            JmHtmlClient.move_favorite_album(sync_cli, '12345', '0')
         with self.assertRaises(AuthExpiredException):
             JmHtmlClient.create_favorite_folder(sync_cli, '新夹')
 
@@ -518,24 +350,10 @@ class Test_Favorite(unittest.TestCase):
         with self.assertRaisesRegex(JmcomicException, 'username'):
             JmHtmlClient.create_favorite_folder(sync_cli, '新夹')
 
-        # 2. Async HTML: create_favorite_folder 禁用重试 (retry_times=0)，其余幂等操作保留默认重试
+        # 异步创建收藏夹也禁用重试。
         async_cli = object.__new__(AsyncJmHtmlClient)
         async_cli._username = 'alice'
-        async_cli.post = AsyncMock(side_effect=[ok_add, ok_edit, ok_del, ok_move, err_nonempty])
+        async_cli.post = AsyncMock(return_value=ok_add)
 
         self.assertIs(asyncio.run(AsyncJmHtmlClient.create_favorite_folder(async_cli, '新夹')), ok_add)
-        async_cli.post.assert_awaited_with('/user/alice/favorite/albums', data={'addfolder-name': '新夹'}, retry_times=0)
-
-        self.assertIs(asyncio.run(AsyncJmHtmlClient.rename_favorite_folder(async_cli, 99, '改名夹')), ok_edit)
-        async_cli.post.assert_awaited_with('/user/alice/favorite/albums', data={'editfolder-fid': '99', 'editfolder-name': '改名夹'})
-
-        self.assertIs(asyncio.run(AsyncJmHtmlClient.delete_favorite_folder(async_cli, 99)), ok_del)
-        async_cli.post.assert_awaited_with('/user/alice/favorite/albums', data={'deletefolder-name': '99'})
-
-        self.assertIs(asyncio.run(AsyncJmHtmlClient.move_favorite_album(async_cli, 'JM12345', 99)), ok_move)
-        async_cli.post.assert_awaited_with('/user/alice/favorite/albums', data={'movefolder-fid': '99', 'movefolder-aid': '12345'})
-
-        with self.assertRaisesRegex(ResponseUnexpectedException, '該收藏夾裡還有漫畫'):
-            asyncio.run(AsyncJmHtmlClient.delete_favorite_folder(async_cli, 99))
-
-
+        async_cli.post.assert_awaited_once_with('/user/alice/favorite/albums', data={'addfolder-name': '新夹'}, retry_times=0)

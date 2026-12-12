@@ -164,19 +164,27 @@ class JmApiResp(JmJsonResp):
     @property
     def is_auth_expired(self) -> bool:
         """
-        判断是否为移动端明确返回的会话失效响应：
-        HTTP 401 或外层 code == 401，且加密 data 解密后为 {"type": "auth_fail"}。
-        账号密码错误登录返回 HTTP 401 + data == []，不会误判为会话失效。
+        判断是否为移动端明确返回的会话失效/未登录响应（HTTP 401 或外层 code == 401）：
+        1. 加密 data 解密后为 {"type": "auth_fail"}（如 /favorite、/tags_favorite）；
+        2. 加密 data 解密后为 {"status": "fail", "msg": "..."} 且 msg 命中未登录关键字（如 /album_tracking、/album_sertracking）；
+        3. 明文 data == [] 且外层 errorMsg == 'Authentication fail.'（如 /watch_list 网关鉴权拦截）。
+
+        反例：/login 账号密码错误同样返回 HTTP 401 + data == []，但 errorMsg 为密码错误提示，不会误判为会话失效。
         """
         try:
             json_data = self.json()
         except Exception:
             return False
 
+        if not isinstance(json_data, dict):
+            return False
+
         if self.http_code != 401 and json_data.get('code') != 401:
             return False
 
         data = json_data.get('data')
+        if data == []:
+            return json_data.get('errorMsg') == 'Authentication fail.'
         if not isinstance(data, str) or not data:
             return False
 
@@ -185,7 +193,14 @@ class JmApiResp(JmJsonResp):
         except Exception:
             return False
 
-        return isinstance(decoded, dict) and decoded.get('type') == 'auth_fail'
+        if not isinstance(decoded, dict):
+            return False
+        if decoded.get('type') == 'auth_fail':
+            return True
+
+        message = decoded.get('msg')
+        return (decoded.get('status') == 'fail' and isinstance(message, str)
+                and any(keyword in message for keyword in JmcomicText.API_AUTH_REQUIRED_KEYWORDS))
 
     def require_success(self):
         if self.is_auth_expired:
@@ -199,30 +214,35 @@ class JmApiResp(JmJsonResp):
 
     @property
     @field_cache()
-    def decoded_data(self) -> str:
-        return JmCryptoTool.decode_resp_data(self.encoded_data, self.ts)
+    def decoded_data(self) -> Any:
+        data = self.encoded_data
+        if not isinstance(data, str) or not data.isascii():
+            return data
+        return JmCryptoTool.decode_resp_data(data, self.ts)
 
     @property
-    def encoded_data(self) -> str:
+    def encoded_data(self) -> Any:
         return self.json()['data']
 
     def require_have_data(self):
         data = self.encoded_data
         if data is None or data == '':
             ExceptionTool.raises_resp(f'响应数据为空: {self.text}', self)
-        if not isinstance(data, str):
+        if data == []:
             ExceptionTool.raises_resp(f'data返回值异常: {self.text}', self)
 
     @property
     def res_data(self) -> Any:
         self.require_success()
         self.require_have_data()
-        return json.loads(self.decoded_data)
+        raw = self.encoded_data
+        if isinstance(raw, str) and not raw.isascii():
+            return raw
+        data = self.decoded_data
+        return json.loads(data) if isinstance(data, str) else data
 
     @property
     def model_data(self) -> AdvancedDict:
-        self.require_success()
-        self.require_have_data()
         return AdvancedDict(self.res_data)
 
 
@@ -323,6 +343,49 @@ class JmUserClient:
         '已经签到',
         '已打卡',
     )
+
+    def like_album(self, album_id) -> JmApiResp | JmJsonResp:
+        """给本子点赞。"""
+        raise NotImplementedError
+
+    def watch_list(self, page: int = 1, username: str = '') -> JmWatchListPage:
+        """读取观看历史。username 为网页端兼容参数，API 端忽略。"""
+        raise NotImplementedError
+
+    def delete_watch_list(self, album_id) -> JmApiResp | JmJsonResp:
+        """从观看历史中移除本子。"""
+        raise NotImplementedError
+
+    def album_tracking(self, page: int = 1, username: str = '') -> JmTrackingPage:
+        """读取追更列表。username 为网页端兼容参数，API 端忽略。"""
+        raise NotImplementedError
+
+    def is_album_tracked(self, album_id) -> bool:
+        """仅移动端 API 客户端支持。查询系列作品的追更状态，包括已完结的系列。
+
+        对于单本（`series_id` 为 0），加入追更列表后，服务端状态接口仍返回 `False`。
+        """
+        raise NotImplementedError('is_album_tracked 仅移动端 API 客户端支持，请改用 impl="api"')
+
+    def toggle_album_tracking(self, album_id) -> JmApiResp:
+        """仅移动端 API 客户端支持。翻转本子追更状态。"""
+        raise NotImplementedError('toggle_album_tracking 仅移动端 API 客户端支持，请改用 impl="api"')
+
+    def get_user_profile(self, user_id: str | None = None, username: str = '') -> dict[str, Any]:
+        """读取用户资料。user_id 为 API 端兼容参数，username 为网页端兼容参数，由另一端忽略。"""
+        raise NotImplementedError
+
+    def delete_comment(self, comment_id, album_id=None) -> JmApiResp:
+        """仅移动端 API 客户端支持。删除评论。"""
+        raise NotImplementedError('delete_comment 仅移动端 API 客户端支持，请改用 impl="api"')
+
+    def get_favorite_tags(self) -> list[str]:
+        """仅移动端 API 客户端支持。读取收藏标签。"""
+        raise NotImplementedError('get_favorite_tags 仅移动端 API 客户端支持，请改用 impl="api"')
+
+    def update_favorite_tags(self, tags: str | list[str], action: str = 'add') -> JmApiResp:
+        """仅移动端 API 客户端支持。添加或移除收藏标签。"""
+        raise NotImplementedError('update_favorite_tags 仅移动端 API 客户端支持，请改用 impl="api"')
 
     def login(self,
               username: str,
@@ -491,7 +554,7 @@ class JmUserClient:
     def get_daily(self,
                   user_id: str | None = None,
                   daily_id: str | None = None,
-                  ) -> Union[JmApiResp, JmJsonResp]:
+                  ) -> JmApiResp | JmJsonResp:
         """
         获取每日签到信息与日历打卡记录。
         两端均返回包含活动信息、打卡记录、背景图与打卡状态的完整响应对象：
@@ -545,6 +608,7 @@ class JmUserClient:
                       daily_id: str | None = None,
                       user_id: str | None = None,
                       old_step: int = 1,
+                      date: str | None = None,
                       ) -> JmDailyCheckinResp:
         """
         执行每日打卡签到。
@@ -555,6 +619,8 @@ class JmUserClient:
 
         :param daily_id: 打卡任务ID，未提供时会自动获取
         :param user_id: 用户ID，API 客户端默认读取当前登录用户的uid
+        :param old_step: 网页端兼容参数，API 端忽略
+        :param date: 指定补签日期，仅移动端 API 客户端支持
         :return: JmDailyCheckinResp
         """
         raise NotImplementedError
@@ -673,15 +739,27 @@ class JmSearchAlbumClient:
                order_by: str,
                time: str,
                category: str,
-               sub_category: Optional[str],
+               sub_category: str | None,
+               year: int | str | None = None,
+               month: int | str | None = None,
                ) -> JmSearchPage:
         """
         搜索【成人A漫】
         网页端与移动端的搜索有差别：
 
         - 移动端不支持 category, sub_category参数，网页端支持全部参数
+        - order_by='old' 仅移动端生效。移动端忽略旧 time 参数，按时间筛选请用 year/month。
+        - 网页端传入 year 后启用年月筛选，省略 month 时筛选全年。
         """
         raise NotImplementedError
+
+    @staticmethod
+    def _search_date_params(year: int | str | None, month: int | str | None) -> dict[str, int | str]:
+        """
+        将可选的 year/month 过滤为非空关键字参数字典。
+        未启用年月筛选时返回空字典，避免破坏未声明 year/month 形参的旧版自定义 search 子类。
+        """
+        return {key: value for key, value in (('year', year), ('month', month)) if value is not None}
 
     def search_site(self,
                     search_query: str,
@@ -689,12 +767,15 @@ class JmSearchAlbumClient:
                     order_by: str = JmMagicConstants.ORDER_BY_LATEST,
                     time: str = JmMagicConstants.TIME_ALL,
                     category: str = JmMagicConstants.CATEGORY_ALL,
-                    sub_category: Optional[str] = None,
+                    sub_category: str | None = None,
+                    year: int | str | None = None,
+                    month: int | str | None = None,
                     ):
         """
         对应禁漫的站内搜索
         """
-        return self.search(search_query, page, 0, order_by, time, category, sub_category)
+        return self.search(search_query, page, 0, order_by, time, category, sub_category,
+                           **JmSearchAlbumClient._search_date_params(year, month))
 
     def search_work(self,
                     search_query: str,
@@ -702,12 +783,15 @@ class JmSearchAlbumClient:
                     order_by: str = JmMagicConstants.ORDER_BY_LATEST,
                     time: str = JmMagicConstants.TIME_ALL,
                     category: str = JmMagicConstants.CATEGORY_ALL,
-                    sub_category: Optional[str] = None,
+                    sub_category: str | None = None,
+                    year: int | str | None = None,
+                    month: int | str | None = None,
                     ):
         """
         搜索album的作品 work
         """
-        return self.search(search_query, page, 1, order_by, time, category, sub_category)
+        return self.search(search_query, page, 1, order_by, time, category, sub_category,
+                           **JmSearchAlbumClient._search_date_params(year, month))
 
     def search_author(self,
                       search_query: str,
@@ -715,12 +799,15 @@ class JmSearchAlbumClient:
                       order_by: str = JmMagicConstants.ORDER_BY_LATEST,
                       time: str = JmMagicConstants.TIME_ALL,
                       category: str = JmMagicConstants.CATEGORY_ALL,
-                      sub_category: Optional[str] = None,
+                      sub_category: str | None = None,
+                      year: int | str | None = None,
+                      month: int | str | None = None,
                       ):
         """
         搜索album的作者 author
         """
-        return self.search(search_query, page, 2, order_by, time, category, sub_category)
+        return self.search(search_query, page, 2, order_by, time, category, sub_category,
+                           **JmSearchAlbumClient._search_date_params(year, month))
 
     def search_tag(self,
                    search_query: str,
@@ -728,12 +815,15 @@ class JmSearchAlbumClient:
                    order_by: str = JmMagicConstants.ORDER_BY_LATEST,
                    time: str = JmMagicConstants.TIME_ALL,
                    category: str = JmMagicConstants.CATEGORY_ALL,
-                   sub_category: Optional[str] = None,
+                   sub_category: str | None = None,
+                   year: int | str | None = None,
+                   month: int | str | None = None,
                    ):
         """
         搜索album的标签 tag
         """
-        return self.search(search_query, page, 3, order_by, time, category, sub_category)
+        return self.search(search_query, page, 3, order_by, time, category, sub_category,
+                           **JmSearchAlbumClient._search_date_params(year, month))
 
     def search_actor(self,
                      search_query: str,
@@ -741,12 +831,19 @@ class JmSearchAlbumClient:
                      order_by: str = JmMagicConstants.ORDER_BY_LATEST,
                      time: str = JmMagicConstants.TIME_ALL,
                      category: str = JmMagicConstants.CATEGORY_ALL,
-                     sub_category: Optional[str] = None,
+                     sub_category: str | None = None,
+                     year: int | str | None = None,
+                     month: int | str | None = None,
                      ):
         """
         搜索album的登场角色 actor
         """
-        return self.search(search_query, page, 4, order_by, time, category, sub_category)
+        return self.search(search_query, page, 4, order_by, time, category, sub_category,
+                           **JmSearchAlbumClient._search_date_params(year, month))
+
+    def hot_tags(self) -> list[str]:
+        """获取漫画热门搜索标签。"""
+        raise NotImplementedError
 
 
 class JmCategoryClient:
@@ -763,7 +860,7 @@ class JmCategoryClient:
                           time: str,
                           category: str,
                           order_by: str,
-                          sub_category: Optional[str] = None,
+                          sub_category: str | None = None,
                           ) -> JmCategoryPage:
         """
         分类
@@ -771,7 +868,7 @@ class JmCategoryClient:
         :param page: 页码
         :param time: 时间范围，默认是全部时间
         :param category: 类别，默认是最新，即显示最新的禁漫本子
-        :param sub_category: 副分类，仅网页端有这功能
+        :param sub_category: 副分类。移动端拼接到主分类后，no_mosaic 等带下划线的值以服务端实际行为为准。
         :param order_by: 排序方式，默认是观看数
         """
         raise NotImplementedError
@@ -815,6 +912,47 @@ class JmCategoryClient:
                                       JmMagicConstants.ORDER_BY_VIEW,
                                       )
 
+    def get_categories(self) -> dict[str, Any]:
+        """仅移动端 API 客户端支持，返回分类目录和推荐区块。"""
+        raise NotImplementedError
+
+    def serialization(self,
+                      date: int | str = JmMagicConstants.SERIALIZATION_DATE_FINISHED,
+                      ser_type: str = JmMagicConstants.SERIALIZATION_TYPE_ALL,
+                      page: int = 1,
+                      ) -> JmSerializationPage:
+        """获取指定日期、分类和页码的连载更新。"""
+        raise NotImplementedError
+
+    def latest(self, page: int = 1) -> JmSearchPage:
+        """获取最新更新的本子，页码从 1 开始。"""
+        raise NotImplementedError
+
+    def random_recommend(self) -> JmSearchPage:
+        """仅移动端 API 客户端支持，获取随机推荐的本子。"""
+        raise NotImplementedError
+
+    def get_week(self) -> dict[str, list[dict[str, str]]]:
+        """
+        获取每周必看专题的期数列表与分类分栏（注意与近7天阅读量周榜 week_ranking 区分）。
+        返回结构: {'categories': [{'id', 'title', 'time'}, ...], 'type': [{'id', 'title'}, ...]}
+        """
+        raise NotImplementedError
+
+    def week_filter(self,
+                    category_id: int | str | None = None,
+                    week_type: str = JmMagicConstants.WEEK_TYPE_MANGA,
+                    page: int = 1,
+                    ) -> JmWeekPage:
+        """
+        获取每周必看指定期数与分栏的本子列表（注意与近7天阅读量周榜 week_ranking 区分）。
+
+        :param category_id: 期数ID（来自 get_week()['categories']），默认 None 表示最新一期
+        :param week_type: 分栏类型，默认 WEEK_TYPE_MANGA（日漫），可选 WEEK_TYPE_ANOTHER（其他）
+        :param page: 页码，默认 1
+        """
+        raise NotImplementedError
+
 
 # noinspection PyAbstractClass
 class JmcomicClient(
@@ -855,10 +993,10 @@ class JmcomicClient(
         return JmModuleConfig.get_html_domain_all(self.postman)
 
     # noinspection PyMethodMayBeStatic
-    def do_page_iter(self, params: dict, page: int, get_page_method):
+    def do_page_iter(self, params: dict, page: int, get_page_method, *, until_empty: bool = False):
         from math import inf
 
-        def update(value: Optional[Dict], page: int, page_content: JmPageContent):
+        def update(value: dict | None, page: int, page_content: JmPageContent):
             if value is None:
                 return page + 1, page_content.page_count
 
@@ -871,11 +1009,27 @@ class JmcomicClient(
             return page, inf
 
         total = inf
+        previous_ids = None
         while page <= total:
             params['page'] = page
             page_content = get_page_method(**params)
+            if until_empty:
+                album_ids = list(page_content.iter_id())
+                if not album_ids or album_ids == previous_ids:
+                    break
+                previous_ids = album_ids
             value = yield page_content
             page, total = update(value, page, page_content)
+            if value is not None:
+                previous_ids = None
+            if until_empty:
+                total = inf
+
+    def watch_list_gen(self, page: int = 1, username: str = '') -> Generator[JmWatchListPage, dict | None, None]:
+        return self.do_page_iter({'username': username}, page, self.watch_list)
+
+    def album_tracking_gen(self, page: int = 1, username: str = '') -> Generator[JmTrackingPage, dict | None, None]:
+        return self.do_page_iter({'username': username}, page, self.album_tracking)
 
     def favorite_folder_gen(self,
                             page=1,
@@ -982,8 +1136,10 @@ class JmcomicClient(
                    order_by: str = JmMagicConstants.ORDER_BY_LATEST,
                    time: str = JmMagicConstants.TIME_ALL,
                    category: str = JmMagicConstants.CATEGORY_ALL,
-                   sub_category: Optional[str] = None,
-                   ) -> Generator[JmSearchPage, Dict, None]:
+                   sub_category: str | None = None,
+                   year: int | str | None = None,
+                   month: int | str | None = None,
+                   ) -> Generator[JmSearchPage, dict | None, None]:
         """
         搜索结果的生成器，支持下面这种调用方式：
 
@@ -1015,6 +1171,7 @@ class JmcomicClient(
             'time': time,
             'category': category,
             'sub_category': sub_category,
+            **JmSearchAlbumClient._search_date_params(year, month),
         }
 
         yield from self.do_page_iter(params, page, self.search)
@@ -1037,6 +1194,33 @@ class JmcomicClient(
         }
 
         yield from self.do_page_iter(params, page, self.categories_filter)
+
+    def serialization_gen(self,
+                          date: int | str = JmMagicConstants.SERIALIZATION_DATE_FINISHED,
+                          ser_type: str = JmMagicConstants.SERIALIZATION_TYPE_ALL,
+                          page: int = 1,
+                          ) -> Generator[JmSerializationPage, dict | None, None]:
+        """逐页获取连载更新，支持用 send 切换筛选条件或页码。"""
+        yield from self.do_page_iter({'date': date, 'ser_type': ser_type}, page, self.serialization)
+
+    def latest_gen(self, page: int = 1) -> Generator[JmSearchPage, dict | None, None]:
+        """逐页获取最新更新，移动端遇到空页或重复页时停止。"""
+        yield from self.do_page_iter({}, page, self.latest, until_empty=self.is_api())
+
+    def week_filter_gen(self,
+                        category_id: int | str | None = None,
+                        week_type: str = JmMagicConstants.WEEK_TYPE_MANGA,
+                        page: int = 1,
+                        ) -> Generator[JmWeekPage, dict | None, None]:
+        """
+        每周必看分页生成器，支持通过 send 动态切换期数、分栏或页码，见 search_gen。
+        """
+        params = {
+            'category_id': category_id,
+            'week_type': week_type,
+        }
+
+        yield from self.do_page_iter(params, page, self.week_filter)
 
     def is_api(self) -> bool:
         """判断是否为 API 客户端，支持子类及相同 client_key 的实现。"""
@@ -1078,6 +1262,7 @@ class AsyncJmcomicClient:
     """
 
     client_key = None
+    _jwt_token: str | None = None  # 直接实现异步接口的客户端可不使用 JWT
 
     # -- JmDetailClient --
 
@@ -1115,7 +1300,9 @@ class AsyncJmcomicClient:
                      order_by: str,
                      time: str,
                      category: str,
-                     sub_category: Optional[str],
+                     sub_category: str | None,
+                     year: int | str | None = None,
+                     month: int | str | None = None,
                      ) -> JmSearchPage:
         raise NotImplementedError
 
@@ -1125,9 +1312,12 @@ class AsyncJmcomicClient:
                           order_by: str = JmMagicConstants.ORDER_BY_LATEST,
                           time: str = JmMagicConstants.TIME_ALL,
                           category: str = JmMagicConstants.CATEGORY_ALL,
-                          sub_category: Optional[str] = None,
+                          sub_category: str | None = None,
+                          year: int | str | None = None,
+                          month: int | str | None = None,
                           ):
-        return await self.search(search_query, page, 0, order_by, time, category, sub_category)
+        return await self.search(search_query, page, 0, order_by, time, category, sub_category,
+                                 **JmSearchAlbumClient._search_date_params(year, month))
 
     async def search_work(self,
                           search_query: str,
@@ -1135,9 +1325,12 @@ class AsyncJmcomicClient:
                           order_by: str = JmMagicConstants.ORDER_BY_LATEST,
                           time: str = JmMagicConstants.TIME_ALL,
                           category: str = JmMagicConstants.CATEGORY_ALL,
-                          sub_category: Optional[str] = None,
+                          sub_category: str | None = None,
+                          year: int | str | None = None,
+                          month: int | str | None = None,
                           ):
-        return await self.search(search_query, page, 1, order_by, time, category, sub_category)
+        return await self.search(search_query, page, 1, order_by, time, category, sub_category,
+                                 **JmSearchAlbumClient._search_date_params(year, month))
 
     async def search_author(self,
                             search_query: str,
@@ -1145,9 +1338,12 @@ class AsyncJmcomicClient:
                             order_by: str = JmMagicConstants.ORDER_BY_LATEST,
                             time: str = JmMagicConstants.TIME_ALL,
                             category: str = JmMagicConstants.CATEGORY_ALL,
-                            sub_category: Optional[str] = None,
+                            sub_category: str | None = None,
+                            year: int | str | None = None,
+                            month: int | str | None = None,
                             ):
-        return await self.search(search_query, page, 2, order_by, time, category, sub_category)
+        return await self.search(search_query, page, 2, order_by, time, category, sub_category,
+                                 **JmSearchAlbumClient._search_date_params(year, month))
 
     async def search_tag(self,
                          search_query: str,
@@ -1155,9 +1351,12 @@ class AsyncJmcomicClient:
                          order_by: str = JmMagicConstants.ORDER_BY_LATEST,
                          time: str = JmMagicConstants.TIME_ALL,
                          category: str = JmMagicConstants.CATEGORY_ALL,
-                         sub_category: Optional[str] = None,
+                         sub_category: str | None = None,
+                         year: int | str | None = None,
+                         month: int | str | None = None,
                          ):
-        return await self.search(search_query, page, 3, order_by, time, category, sub_category)
+        return await self.search(search_query, page, 3, order_by, time, category, sub_category,
+                                 **JmSearchAlbumClient._search_date_params(year, month))
 
     async def search_actor(self,
                            search_query: str,
@@ -1165,14 +1364,22 @@ class AsyncJmcomicClient:
                            order_by: str = JmMagicConstants.ORDER_BY_LATEST,
                            time: str = JmMagicConstants.TIME_ALL,
                            category: str = JmMagicConstants.CATEGORY_ALL,
-                           sub_category: Optional[str] = None,
+                           sub_category: str | None = None,
+                           year: int | str | None = None,
+                           month: int | str | None = None,
                            ):
-        return await self.search(search_query, page, 4, order_by, time, category, sub_category)
+        return await self.search(search_query, page, 4, order_by, time, category, sub_category,
+                                 **JmSearchAlbumClient._search_date_params(year, month))
 
-    async def do_page_iter(self, params: dict, page: int, get_page_method) -> AsyncGenerator[Any, Optional[Dict]]:
+    async def hot_tags(self) -> list[str]:
+        """获取漫画热门搜索标签。"""
+        raise NotImplementedError
+
+    async def do_page_iter(self, params: dict, page: int, get_page_method, *,
+                           until_empty: bool = False) -> AsyncGenerator[Any, dict | None]:
         from math import inf
 
-        def update(value: Optional[Dict], page: int, page_content):
+        def update(value: dict | None, page: int, page_content):
             if value is None:
                 return page + 1, page_content.page_count
 
@@ -1185,11 +1392,21 @@ class AsyncJmcomicClient:
             return page, inf
 
         total = inf
+        previous_ids = None
         while page <= total:
             params['page'] = page
             page_content = await get_page_method(**params)
+            if until_empty:
+                album_ids = list(page_content.iter_id())
+                if not album_ids or album_ids == previous_ids:
+                    break
+                previous_ids = album_ids
             value = yield page_content
             page, total = update(value, page, page_content)
+            if value is not None:
+                previous_ids = None
+            if until_empty:
+                total = inf
 
     def search_gen(self,
                    search_query: str,
@@ -1198,8 +1415,10 @@ class AsyncJmcomicClient:
                    order_by: str = JmMagicConstants.ORDER_BY_LATEST,
                    time: str = JmMagicConstants.TIME_ALL,
                    category: str = JmMagicConstants.CATEGORY_ALL,
-                   sub_category: Optional[str] = None,
-                   ) -> AsyncGenerator[JmSearchPage, Optional[Dict]]:
+                   sub_category: str | None = None,
+                   year: int | str | None = None,
+                   month: int | str | None = None,
+                   ) -> AsyncGenerator[JmSearchPage, dict | None]:
         """
         异步搜索结果的生成器。
         使用示例:
@@ -1221,6 +1440,7 @@ class AsyncJmcomicClient:
             'time': time,
             'category': category,
             'sub_category': sub_category,
+            **JmSearchAlbumClient._search_date_params(year, month),
         }
 
         return self.do_page_iter(params, page, self.search)
@@ -1232,7 +1452,7 @@ class AsyncJmcomicClient:
                                 time: str,
                                 category: str,
                                 order_by: str,
-                                sub_category: Optional[str] = None,
+                                sub_category: str | None = None,
                                 ) -> JmCategoryPage:
         raise NotImplementedError
 
@@ -1241,8 +1461,8 @@ class AsyncJmcomicClient:
                               time: str = JmMagicConstants.TIME_ALL,
                               category: str = JmMagicConstants.CATEGORY_ALL,
                               order_by: str = JmMagicConstants.ORDER_BY_LATEST,
-                              sub_category: Optional[str] = None,
-                              ) -> AsyncGenerator[JmCategoryPage, Optional[Dict]]:
+                              sub_category: str | None = None,
+                              ) -> AsyncGenerator[JmCategoryPage, dict | None]:
         """异步分类结果生成器，支持通过 asend 动态更新分页参数。"""
         params = {
             'time': time,
@@ -1274,9 +1494,113 @@ class AsyncJmcomicClient:
         return await self.categories_filter(page, JmMagicConstants.TIME_TODAY, category,
                                             JmMagicConstants.ORDER_BY_VIEW)
 
+    async def get_categories(self) -> dict[str, Any]:
+        """仅移动端 API 客户端支持，返回分类目录和推荐区块。"""
+        raise NotImplementedError
+
+    async def serialization(self,
+                            date: int | str = JmMagicConstants.SERIALIZATION_DATE_FINISHED,
+                            ser_type: str = JmMagicConstants.SERIALIZATION_TYPE_ALL,
+                            page: int = 1,
+                            ) -> JmSerializationPage:
+        """获取指定日期、分类和页码的连载更新。"""
+        raise NotImplementedError
+
+    def serialization_gen(self,
+                          date: int | str = JmMagicConstants.SERIALIZATION_DATE_FINISHED,
+                          ser_type: str = JmMagicConstants.SERIALIZATION_TYPE_ALL,
+                          page: int = 1,
+                          ) -> AsyncGenerator[JmSerializationPage, dict | None]:
+        """逐页获取连载更新，支持用 asend 切换筛选条件或页码。"""
+        return self.do_page_iter({'date': date, 'ser_type': ser_type}, page, self.serialization)
+
+    async def latest(self, page: int = 1) -> JmSearchPage:
+        """获取最新更新的本子，页码从 1 开始。"""
+        raise NotImplementedError
+
+    def latest_gen(self, page: int = 1) -> AsyncGenerator[JmSearchPage, dict | None]:
+        """逐页获取最新更新，移动端遇到空页或重复页时停止。"""
+        return self.do_page_iter({}, page, self.latest, until_empty=self.is_api())
+
+    async def random_recommend(self) -> JmSearchPage:
+        """仅移动端 API 客户端支持，获取随机推荐的本子。"""
+        raise NotImplementedError
+
+    async def get_week(self) -> dict[str, list[dict[str, str]]]:
+        """
+        异步获取每周必看专题的期数列表与分类分栏（注意与近7天阅读量周榜 week_ranking 区分）。
+        """
+        raise NotImplementedError
+
+    async def week_filter(self,
+                          category_id: int | str | None = None,
+                          week_type: str = JmMagicConstants.WEEK_TYPE_MANGA,
+                          page: int = 1,
+                          ) -> JmWeekPage:
+        """
+        异步获取每周必看指定期数与分栏的本子列表（注意与近7天阅读量周榜 week_ranking 区分）。
+        """
+        raise NotImplementedError
+
+    def week_filter_gen(self,
+                        category_id: int | str | None = None,
+                        week_type: str = JmMagicConstants.WEEK_TYPE_MANGA,
+                        page: int = 1,
+                        ) -> AsyncGenerator[JmWeekPage, dict | None]:
+        """异步每周必看结果生成器，支持通过 asend 动态切换期数、分栏或页码。"""
+        params = {
+            'category_id': category_id,
+            'week_type': week_type,
+        }
+
+        return self.do_page_iter(params, page, self.week_filter)
+
     # -- JmUserClient --
 
     DAILY_ALREADY_CHECKED_IN_KEYWORDS = JmUserClient.DAILY_ALREADY_CHECKED_IN_KEYWORDS
+
+    async def like_album(self, album_id) -> JmApiResp | JmJsonResp:
+        """给本子点赞。"""
+        raise NotImplementedError
+
+    async def watch_list(self, page: int = 1, username: str = '') -> JmWatchListPage:
+        """读取观看历史。username 为网页端兼容参数，API 端忽略。"""
+        raise NotImplementedError
+
+    async def delete_watch_list(self, album_id) -> JmApiResp | JmJsonResp:
+        """从观看历史中移除本子。"""
+        raise NotImplementedError
+
+    async def album_tracking(self, page: int = 1, username: str = '') -> JmTrackingPage:
+        """读取追更列表。username 为网页端兼容参数，API 端忽略。"""
+        raise NotImplementedError
+
+    async def is_album_tracked(self, album_id) -> bool:
+        """仅移动端 API 客户端支持。查询系列作品的追更状态，包括已完结的系列。
+
+        对于单本（`series_id` 为 0），加入追更列表后，服务端状态接口仍返回 `False`。
+        """
+        raise NotImplementedError('is_album_tracked 仅移动端 API 客户端支持，请改用 impl="api"')
+
+    async def toggle_album_tracking(self, album_id) -> JmApiResp:
+        """仅移动端 API 客户端支持。翻转本子追更状态。"""
+        raise NotImplementedError('toggle_album_tracking 仅移动端 API 客户端支持，请改用 impl="api"')
+
+    async def get_user_profile(self, user_id: str | None = None, username: str = '') -> dict[str, Any]:
+        """读取用户资料。user_id 为 API 端兼容参数，username 为网页端兼容参数，由另一端忽略。"""
+        raise NotImplementedError
+
+    async def delete_comment(self, comment_id, album_id=None) -> JmApiResp:
+        """仅移动端 API 客户端支持。删除评论。"""
+        raise NotImplementedError('delete_comment 仅移动端 API 客户端支持，请改用 impl="api"')
+
+    async def get_favorite_tags(self) -> list[str]:
+        """仅移动端 API 客户端支持。读取收藏标签。"""
+        raise NotImplementedError('get_favorite_tags 仅移动端 API 客户端支持，请改用 impl="api"')
+
+    async def update_favorite_tags(self, tags: str | list[str], action: str = 'add') -> JmApiResp:
+        """仅移动端 API 客户端支持。添加或移除收藏标签。"""
+        raise NotImplementedError('update_favorite_tags 仅移动端 API 客户端支持，请改用 impl="api"')
 
     async def login(self, username: str, password: str):
         raise NotImplementedError
@@ -1288,6 +1612,12 @@ class AsyncJmcomicClient:
                               username='',
                               ) -> JmFavoritePage:
         raise NotImplementedError
+
+    def watch_list_gen(self, page: int = 1, username: str = '') -> AsyncGenerator[JmWatchListPage, dict | None]:
+        return self.do_page_iter({'username': username}, page, self.watch_list)
+
+    def album_tracking_gen(self, page: int = 1, username: str = '') -> AsyncGenerator[JmTrackingPage, dict | None]:
+        return self.do_page_iter({'username': username}, page, self.album_tracking)
 
     def favorite_folder_gen(self,
                             page=1,
@@ -1331,7 +1661,7 @@ class AsyncJmcomicClient:
     async def get_daily(self,
                         user_id: str | None = None,
                         daily_id: str | None = None,
-                        ) -> Union[JmApiResp, JmJsonResp]:
+                        ) -> JmApiResp | JmJsonResp:
         """
         获取每日签到信息与日历打卡记录
         :param user_id: 用户ID，API 客户端默认读取当前登录用户的uid；网页端忽略
@@ -1343,6 +1673,7 @@ class AsyncJmcomicClient:
                             daily_id: str | None = None,
                             user_id: str | None = None,
                             old_step: int = 1,
+                            date: str | None = None,
                             ) -> JmDailyCheckinResp:
         """
         执行每日打卡签到（异步）。
@@ -1353,6 +1684,8 @@ class AsyncJmcomicClient:
 
         :param daily_id: 打卡任务ID，未提供时会自动获取
         :param user_id: 用户ID，API 客户端默认读取当前登录用户的uid；网页端忽略
+        :param old_step: 网页端兼容参数，API 端忽略
+        :param date: 指定补签日期，仅移动端 API 客户端支持
         :return: JmDailyCheckinResp
         """
         raise NotImplementedError
