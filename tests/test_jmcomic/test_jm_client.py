@@ -125,10 +125,8 @@ class Test_Client(JmTestConfigurable):
         ''')
 
         # 测试用例 - 多章本子
-        multi_photo_album_is = str_to_list('''
-        282293
-        122061
-        ''')
+        # 网页端的 282293 第 26 话缺少图片列表。
+        multi_photo_album_is = ['1212665' if client.is_html() else '282293', '122061']
 
         photo_dict: Dict[str, JmPhotoDetail] = multi_call(get_photo_detail, single_photo_album_is)
         album_dict: Dict[str, JmAlbumDetail] = multi_call(get_album_detail, single_photo_album_is)
