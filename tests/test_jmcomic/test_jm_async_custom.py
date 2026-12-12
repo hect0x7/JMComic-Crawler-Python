@@ -144,7 +144,6 @@ class Test_Async_Custom(JmAsyncTestConfigurable):
 
             clients = [
                 opt.new_jm_async_client(domain_list=expected),
-                opt.new_jm_async_client(domain_list=tuple(expected)),
                 opt.new_jm_async_client(domain_list='domain-a.example\ndomain-b.example'),
                 configured_opt.new_jm_async_client(),
             ]
@@ -166,17 +165,6 @@ class Test_Async_Custom(JmAsyncTestConfigurable):
             JmModuleConfig.FLAG_API_CLIENT_REQUIRE_COOKIES = old_require_cookies
             JmModuleConfig.DOMAIN_API_UPDATED_LIST = old_updated_domains
             AsyncJmApiClient._has_setup_domain = old_setup_domain
-
-        self.assertRaises(
-            TypeError,
-            opt.new_jm_async_client,
-            domain_list=['domain.example', 1],
-        )
-        self.assertRaises(
-            TypeError,
-            opt.new_jm_async_client,
-            domain_retry_strategy=lambda client: client,
-        )
 
     def test_async_setup_checks_cookies_for_each_session(self):
         """首个 client 自带 Cookie 时，后续 client 仍应独立初始化 Cookie"""

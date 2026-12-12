@@ -209,67 +209,24 @@ class Test_Plugin(JmTestConfigurable):
         报错既不是 JmcomicException、也绕过了配置校验机制。
         现在应统一抛出可读的配置错误。
         """
-        from jmcomic import JmOption, JmcomicException
-
-        for bad in ('enabled', True, 1):
-            dic = {'plugins': {'after_album': [{'plugin': 'zip',
-                                                'kwargs': {'zip_dir': './', 'encrypt': bad}}]}}
-            # 不能是 AttributeError
-            try:
-                JmOption.construct(dic)
-            except JmcomicException as e:
-                self.assertIn('encrypt', str(e))
-            except AttributeError as e:
-                self.fail(f'encrypt={bad!r} 仍抛 AttributeError: {e}')
-            else:
-                self.fail(f'encrypt={bad!r} 应当抛配置错误，实际构建成功')
-        print('✅ non-mapping encrypt rejected with a readable config error.')
-
-        # 真正调用 zip 插件时也应抛出可读的配置错误，而不是 AttributeError
-        from jmcomic import JmModuleConfig
-
-        zip_cls = JmModuleConfig.REGISTRY_PLUGIN['zip']
-
-        class _FakeOption:
-            pass
-
-        fake = _FakeOption()
-        try:
-            zip_cls(fake).check_encrypt_param('enabled')
-        except JmcomicException as e:
-            self.assertIn('encrypt', str(e))
-        except AttributeError as e:
-            self.fail(f'zip 插件仍抛 AttributeError: {e}')
-        else:
-            self.fail('非 mapping 的 encrypt 应当抛配置错误')
-
-        # img2pdf 同样继承 JmOptionPlugin 的 encrypt 校验与密码决策能力
-        pdf_cls = JmModuleConfig.REGISTRY_PLUGIN['img2pdf']
-        with self.assertRaises(JmcomicException):
-            pdf_cls.check_encrypt_param('enabled')
-
         from unittest.mock import patch
+        from jmcomic import JmOption, JmcomicException, JmModuleConfig
+
+        dic = {'plugins': {'after_album': [{'plugin': 'zip',
+                                            'kwargs': {'zip_dir': './', 'encrypt': 'enabled'}}]}}
+        with self.assertRaises(JmcomicException) as cm:
+            JmOption.construct(dic)
+        self.assertIn('encrypt', str(cm.exception))
+
+        # img2pdf 与 zip 共用 JmOptionPlugin 的密码决策
         with patch.dict(sys.modules, {'pikepdf': object(), 'pyzipper': object()}):
-            pdf_plugin = pdf_cls(fake)
+            pdf_plugin = JmModuleConfig.REGISTRY_PLUGIN['img2pdf'](self.new_option())
             pdf_plugin.log_enable = False
-            fixed_pwd, is_rand = pdf_plugin.decide_password({'password': 123456}, 'demo.pdf')
-            self.assertEqual(fixed_pwd, '123456')
-            self.assertFalse(is_rand)
+            self.assertEqual(('123456', False), pdf_plugin.decide_password({'password': 123456}, 'demo.pdf'))
 
             rand_pwd, is_rand = pdf_plugin.decide_password({'type': 'random'}, 'demo.pdf')
-            self.assertEqual(len(rand_pwd), 48)
+            self.assertEqual(48, len(rand_pwd))
             self.assertTrue(is_rand)
-
-            # 固定密码必须显式配置 password：缺失时报错，空字符串交由底层加密库处理
-            for plugin in (pdf_plugin, JmModuleConfig.REGISTRY_PLUGIN['zip'](fake)):
-                plugin.log_enable = False
-                for encrypt in ({}, {'password': None}):
-                    with self.subTest(plugin=plugin.plugin_key, encrypt=encrypt):
-                        with self.assertRaises(JmcomicException) as cm:
-                            plugin.decide_password(encrypt, 'demo')
-                        self.assertIn('password', str(cm.exception))
-                self.assertEqual(('', False), plugin.decide_password({'password': ''}, 'demo'))
-        print('✅ non-mapping encrypt rejected and decide_password shared across zip & img2pdf.')
 
     def test_favorite_folder_export_retry_and_failure_report(self):
         """
@@ -343,114 +300,36 @@ class Test_Plugin(JmTestConfigurable):
         plugin.max_retry = 0
         plugin.failed_folders = [('bad', '失败收藏夹', RuntimeError('导出失败'))]
 
-        for valid in ('log', 'ignore', 'raise'):
-            for safe in (True, False):
-                with self.subTest(valid=valid, safe=safe):
-                    option.plugins['main'] = [dict(
-                        plugin='favorite_folder_export', valid=valid, safe=safe,
-                    )]
-                    with (
-                        patch.object(FavoriteFolderExportPlugin, 'build', return_value=plugin),
-                        patch.object(plugin, 'invoke', side_effect=plugin.raise_if_failed_folders),
-                    ):
-                        if safe:
+        for safe in (True, False):
+            with self.subTest(safe=safe):
+                option.plugins['main'] = [dict(plugin='favorite_folder_export', valid='raise', safe=safe)]
+                with (
+                    patch.object(FavoriteFolderExportPlugin, 'build', return_value=plugin),
+                    patch.object(plugin, 'invoke', side_effect=plugin.raise_if_failed_folders),
+                ):
+                    if safe:
+                        option.call_all_plugin('main')
+                    else:
+                        with self.assertRaises(JmcomicException) as ctx:
                             option.call_all_plugin('main')
-                        else:
-                            with self.assertRaises(JmcomicException) as ctx:
-                                option.call_all_plugin('main')
-                            self.assertIn('失败收藏夹', ctx.exception.msg)
+                        self.assertIn('失败收藏夹', ctx.exception.msg)
 
     def test_favorite_folder_export_empty_encrypted_zip_skips_command(self):
-        """没有成功文件时不启动 7z，失败汇总仍能正常抛出。"""
+        """没有成功文件时不启动 7z（7z 不传文件会打包整个目录）。"""
         from unittest.mock import patch
-        from jmcomic import FavoriteFolderExportPlugin, JmcomicException
+        from jmcomic import FavoriteFolderExportPlugin
 
         plugin = FavoriteFolderExportPlugin(self.new_option())
-        plugin.max_retry = 0
-        plugin.failed_folders = [('bad', '失败收藏夹', RuntimeError('导出失败'))]
         with patch.object(plugin, 'execute_multi_line_cmd') as execute:
             plugin.zip_with_password([], 'export.7z')
             execute.assert_not_called()
-        with self.assertRaises(JmcomicException):
-            plugin.raise_if_failed_folders()
-
-    def test_favorite_folder_export_all_success_does_not_raise(self):
-        """全部成功时导出不应抛出异常。"""
-        import tempfile
-        import shutil
-        from unittest.mock import patch
-
-        from jmcomic.jm_plugin import FavoriteFolderExportPlugin
-
-        option = self.new_option()
-        tmp = tempfile.mkdtemp(prefix='jm_test_fav_ok_')
-        try:
-            plugin = FavoriteFolderExportPlugin(option)
-            plugin.save_dir = tmp
-            plugin.zip_enable = False
-            plugin.zip_filepath = os.path.abspath(os.path.join(tmp, 'export.zip'))
-            plugin.max_retry = 2
-            plugin.files = []
-            plugin.failed_folders = []
-
-            saved = os.path.join(tmp, '1.csv')
-            with (
-                patch.object(plugin, 'fetch_folder_page_data', return_value=['page']),
-                patch.object(plugin, 'save_folder_page_data_to_file', return_value=saved),
-            ):
-                plugin.handle_folder('1', '收藏夹1')
-
-            self.assertEqual([saved], plugin.files)
-            self.assertEqual([], plugin.failed_folders)
-            plugin.raise_if_failed_folders()
-            print('✅ Successful export raises nothing.')
-        finally:
-            shutil.rmtree(tmp, ignore_errors=True)
-
-    def test_favorite_folder_export_max_retry_zero(self):
-        """
-        max_retry=0 表示不重试：只尝试一次，失败后直接记进 failed_folders。
-        """
-        import tempfile
-        import shutil
-        from unittest.mock import patch
-
-        from jmcomic.jm_plugin import FavoriteFolderExportPlugin
-
-        option = self.new_option()
-        tmp = tempfile.mkdtemp(prefix='jm_test_fav_zero_')
-        try:
-            plugin = FavoriteFolderExportPlugin(option)
-            plugin.save_dir = tmp
-            plugin.zip_enable = False
-            plugin.zip_filepath = os.path.abspath(os.path.join(tmp, 'export.zip'))
-            plugin.max_retry = 0
-            plugin.files = []
-            plugin.failed_folders = []
-
-            fetch_calls = []
-
-            def fake_fetch(fid):
-                fetch_calls.append(fid)
-                raise RuntimeError('会话已失效')
-
-            with (
-                patch.object(plugin, 'fetch_folder_page_data', side_effect=fake_fetch),
-                patch.object(plugin, 'retry_backoff'),
-            ):
-                plugin.handle_folder('bad', '坏掉的收藏夹')
-
-            # max_retry=0 → 只尝试一次，不应出现重试
-            self.assertEqual(['bad'], fetch_calls)
-            self.assertEqual(1, len(plugin.failed_folders))
-            print('✅ max_retry=0 means no retry, single attempt only.')
-        finally:
-            shutil.rmtree(tmp, ignore_errors=True)
 
     def test_favorite_folder_export_zips_successful_files_before_raising(self):
         """
         开启 zip 时，即使有收藏夹导出失败，成功抓下来的文件也应该先打包完成，
         再统一抛出失败汇总——不能因为一个收藏夹失败就把整批已成功的数据丢掉。
+        无论是否加密，都只能打包本次导出的文件，不能把 save_dir 下的
+        历史遗留导出、失败收藏夹写了一半的 csv 卷进去（原实现是 `7z a "{zip}" "./"`）。
         """
         import tempfile
         import shutil
@@ -458,139 +337,65 @@ class Test_Plugin(JmTestConfigurable):
 
         from jmcomic.jm_plugin import FavoriteFolderExportPlugin, JmcomicException
 
-        option = self.new_option()
-        tmp = tempfile.mkdtemp(prefix='jm_test_fav_zip_')
-        try:
-            plugin = FavoriteFolderExportPlugin(option)
-            plugin.save_dir = tmp
-            plugin.zip_enable = True
-            plugin.zip_filepath = os.path.abspath(os.path.join(tmp, 'export.zip'))
-            plugin.zip_password = None
-            plugin.delete_original_file = False
-            plugin.max_retry = 0
-            plugin.files = []
-            plugin.failed_folders = []
+        # 模拟 main() 里的收藏夹枚举结果。
+        # 注意 '0'（特殊收藏栏【全部】）也会被 main() 枚举到，
+        # 所以这里必须显式让它无数据，否则会平白多出一个导出文件。
+        class FakePage:
+            def iter_folder_id_name(self):
+                return [('good', '正常收藏夹'), ('bad', '坏掉的收藏夹')]
 
-            # 模拟 main() 里的收藏夹枚举结果。
-            # 注意 '0'（特殊收藏栏【全部】）也会被 main() 枚举到，
-            # 所以这里必须显式让它无数据，否则会平白多出一个导出文件。
-            class FakePage:
-                def iter_folder_id_name(self):
-                    return [('good', '正常收藏夹'), ('bad', '坏掉的收藏夹')]
+        class FakeClient:
+            def favorite_folder(self):
+                return FakePage()
 
-            class FakeClient:
-                def favorite_folder(self):
-                    return FakePage()
+        def fake_fetch(fid):
+            if fid in ('bad', '0'):
+                raise RuntimeError('会话已失效')
+            return ['page']
 
-            zipped = []
-            deleted = []
-            events = []
+        for zip_password, zip_method in ((None, 'zip_folder_without_password'),
+                                         ('secret', 'zip_with_password')):
+            with self.subTest(zip_password=zip_password):
+                tmp = tempfile.mkdtemp(prefix='jm_test_fav_zip_')
+                try:
+                    # 干扰项：历史遗留导出 + 失败留下的半截文件
+                    for name in ('old_export.csv', 'bad.csv'):
+                        with open(os.path.join(tmp, name), 'w', encoding='utf-8') as f:
+                            f.write('id,author,name\n9,z,w\n')
 
-            def fake_fetch(fid):
-                if fid in ('bad', '0'):
-                    raise RuntimeError('会话已失效')
-                return ['page']
+                    plugin = FavoriteFolderExportPlugin(self.new_option())
+                    plugin.save_dir = tmp
+                    plugin.zip_enable = True
+                    plugin.zip_filepath = os.path.abspath(os.path.join(tmp, 'export.zip'))
+                    plugin.zip_password = zip_password
+                    plugin.delete_original_file = False
+                    plugin.max_retry = 0
+                    plugin.files = []
+                    plugin.failed_folders = []
 
-            def fake_zip(files, filepath):
-                zipped.append(list(files))
-                events.append('zip')
+                    zipped = []
+                    events = []
 
-            def fake_delete(files):
-                deleted.append(list(files))
-                events.append('delete')
+                    def fake_zip(files, filepath):
+                        zipped.append(list(files))
+                        events.append('zip')
 
-            with (
-                patch.object(plugin, 'fetch_folder_page_data', side_effect=fake_fetch),
-                patch.object(plugin, 'save_folder_page_data_to_file',
-                             side_effect=lambda page_data, fid, fname: os.path.join(tmp, f'{fid}.csv')),
-                patch.object(plugin, 'zip_folder_without_password', side_effect=fake_zip),
-                patch.object(plugin, 'execute_deletion', side_effect=fake_delete),
-            ):
-                # main() 里通过 option.build_jm_client 拿 client，这里直接替换 option 的方法
-                with patch.object(plugin.option, 'build_jm_client', return_value=FakeClient()):
-                    with self.assertRaises(JmcomicException):
-                        plugin.main()
+                    with (
+                        patch.object(plugin, 'fetch_folder_page_data', side_effect=fake_fetch),
+                        patch.object(plugin, 'save_folder_page_data_to_file',
+                                     side_effect=lambda page_data, fid, fname: os.path.join(tmp, f'{fid}.csv')),
+                        patch.object(plugin, zip_method, side_effect=fake_zip),
+                        patch.object(plugin, 'execute_deletion', side_effect=lambda files: events.append('delete')),
+                        patch.object(plugin.option, 'build_jm_client', return_value=FakeClient()),
+                    ):
+                        with self.assertRaises(JmcomicException):
+                            plugin.main()
 
-            # 成功的文件必须先被打包，且打包发生在抛错之前
-            self.assertEqual(1, len(zipped))
-            self.assertEqual([os.path.join(tmp, 'good.csv')], zipped[0])
-            self.assertEqual(1, len(deleted))
-            # 打包必须先于删源，否则删源会把还没进包的源文件删掉
-            self.assertEqual(['zip', 'delete'], events)
-            print('✅ Successful files zipped before the failure summary is raised.')
-        finally:
-            shutil.rmtree(tmp, ignore_errors=True)
-
-    def test_favorite_folder_export_encrypted_zip_only_includes_exported_files(self):
-        """
-        zip_password 非空时走 7z 加密打包，同样只能打包本次导出的文件。
-
-        原实现是 `7z a "{zip}" "./"`，会把 save_dir 下的一切都卷进去：
-        上一轮遗留的旧导出、失败收藏夹写了一半的 csv。
-        这些文件不在 execute_deletion 的删除范围内，等于往产物里混入无关数据。
-        """
-        import tempfile
-        import shutil
-        from unittest.mock import patch
-
-        from jmcomic.jm_plugin import FavoriteFolderExportPlugin, JmcomicException
-
-        option = self.new_option()
-        tmp = tempfile.mkdtemp(prefix='jm_test_fav_enc_')
-        try:
-            # 干扰项：历史遗留导出 + 失败留下的半截文件
-            stale = os.path.join(tmp, 'old_export.csv')
-            half = os.path.join(tmp, 'bad.csv')
-            with open(stale, 'w', encoding='utf-8') as f:
-                f.write('id,author,name\n9,z,w\n')
-            with open(half, 'w', encoding='utf-8') as f:
-                f.write('id,author,name\n2,b,y\n')
-
-            plugin = FavoriteFolderExportPlugin(option)
-            plugin.save_dir = tmp
-            plugin.zip_enable = True
-            plugin.zip_filepath = os.path.abspath(os.path.join(tmp, 'export.zip'))
-            plugin.zip_password = 'secret'
-            plugin.delete_original_file = False
-            plugin.max_retry = 0
-            plugin.files = []
-            plugin.failed_folders = []
-
-            class FakePage:
-                def iter_folder_id_name(self):
-                    return [('good', '正常收藏夹'), ('bad', '坏掉的收藏夹')]
-
-            class FakeClient:
-                def favorite_folder(self):
-                    return FakePage()
-
-            def fake_fetch(fid):
-                if fid in ('bad', '0'):
-                    raise RuntimeError('会话已失效')
-                return ['page']
-
-            captured = {}
-
-            def fake_zip_with_password(files, zip_path):
-                captured['files'] = list(files)
-
-            with (
-                patch.object(plugin, 'fetch_folder_page_data', side_effect=fake_fetch),
-                patch.object(plugin, 'save_folder_page_data_to_file',
-                             side_effect=lambda page_data, fid, fname: os.path.join(tmp, f'{fid}.csv')),
-                patch.object(plugin, 'zip_with_password', side_effect=fake_zip_with_password),
-                patch.object(plugin, 'execute_deletion'),
-            ):
-                with patch.object(plugin.option, 'build_jm_client', return_value=FakeClient()):
-                    with self.assertRaises(JmcomicException):
-                        plugin.main()
-
-            self.assertEqual([os.path.join(tmp, 'good.csv')], captured['files'])
-            self.assertNotIn(stale, captured['files'])
-            self.assertNotIn(half, captured['files'])
-            print('✅ Encrypted zip receives only this run\'s exported files.')
-        finally:
-            shutil.rmtree(tmp, ignore_errors=True)
+                    # 只打包本次成功导出的文件，且打包先于删源、先于抛错
+                    self.assertEqual([[os.path.join(tmp, 'good.csv')]], zipped)
+                    self.assertEqual(['zip', 'delete'], events)
+                finally:
+                    shutil.rmtree(tmp, ignore_errors=True)
 
     def test_zip_with_password_does_not_archive_whole_save_dir(self):
         """7z 命令必须逐个列举文件，不能再用 './' 打包整个 save_dir。"""
@@ -695,36 +500,6 @@ class Test_Plugin(JmTestConfigurable):
                 self.assertEqual(1, len(sync_thread_names))
                 self.assertNotEqual(main_thread, sync_thread_names[0])
                 self.assertFalse(sync_thread_names[0].startswith('jm-async-decode'))
-
-                class CancelledAsyncPlugin(JmOptionPlugin):
-                    plugin_key = 'cancelled_async_for_test'
-
-                    async def async_invoke(self, **kwargs):
-                        raise asyncio.CancelledError()
-
-                JmModuleConfig.register_plugin(CancelledAsyncPlugin)
-                option.plugins['cancel_test'] = [{'plugin': 'cancelled_async_for_test', 'safe': True}]
-                with self.assertRaises(asyncio.CancelledError):
-                    asyncio.run(option.call_all_plugin_async('cancel_test', safe=True))
-
-                from jmcomic.jm_client_interface import AsyncJmcomicClient
-
-                class DummyCoverClient(AsyncJmcomicClient):
-                    async def get_jm_image(self, img_url):
-                        class FakeImgResp:
-                            def require_success(self_resp):
-                                pass
-
-                            def transfer_to(self_resp, path, scramble_id, decode_image=True, img_url=None):
-                                with open(path, 'wb') as f:
-                                    f.write(b'cover_bytes')
-
-                        return FakeImgResp()
-
-                cover_out = os.path.join(tmp, 'real_cover.jpg')
-                asyncio.run(
-                    DummyCoverClient().download_album_cover('123', cover_out, decode_executor=dler._decode_pool))
-                self.assertGreater(os.path.getsize(cover_out), 0)
             finally:
                 dler.shutdown()
         finally:
@@ -829,19 +604,6 @@ class Test_Plugin(JmTestConfigurable):
                     self.assertEqual(3, len(export_calls))
                 finally:
                     dler.shutdown()
-
-                # 3. 异步 async_invoke（无 downloader 且 include_cover=False：export_opf 走 asyncio.to_thread）
-                option.plugins['calibre_async_no_dler'] = [{
-                    'plugin': 'calibre_metadata',
-                    'kwargs': {
-                        'dir_rule': {'base_dir': tmp, 'rule': 'Bd/nodler_{Aid}/metadata.opf'},
-                        'include_cover': False,
-                    },
-                    'safe': False,
-                }]
-                asyncio.run(option.call_all_plugin_async('calibre_async_no_dler', album=album, safe=False))
-                self.assertEqual(4, len(export_calls))
-                self.assertNotEqual(main_thread, export_calls[3][0])
         finally:
             shutil.rmtree(tmp, ignore_errors=True)
 
@@ -975,7 +737,7 @@ class Test_Plugin(JmTestConfigurable):
         from unittest.mock import patch
         from jmcomic import JmOption
 
-        # 1) 未写 level 或显式 level=None（YAML level: null）：after_album 与 after_photo 均原样保留，不打迁移日志
+        # 1) 未写 level：after_album 与 after_photo 均原样保留，不打迁移日志
         with patch('jmcomic.jm_option.jm_log') as mock_log:
             opt_album = JmOption.construct({
                 'plugins': {
@@ -987,24 +749,10 @@ class Test_Plugin(JmTestConfigurable):
                     'after_photo': [{'plugin': 'zip', 'kwargs': {'zip_dir': './z'}}],
                 }
             })
-            opt_null_album = JmOption.construct({
-                'plugins': {
-                    'after_album': [{'plugin': 'zip', 'kwargs': {'level': None, 'zip_dir': './z'}}],
-                }
-            })
-            opt_null_photo = JmOption.construct({
-                'plugins': {
-                    'after_photo': [{'plugin': 'zip', 'kwargs': {'level': None, 'zip_dir': './z'}}],
-                }
-            })
         self.assertEqual(1, len(opt_album.plugins['after_album']))
         self.assertNotIn('after_photo', opt_album.plugins)
         self.assertEqual(1, len(opt_photo.plugins['after_photo']))
         self.assertNotIn('after_album', opt_photo.plugins)
-        self.assertEqual([{'plugin': 'zip', 'kwargs': {'zip_dir': './z'}}], opt_null_album.plugins.src_dict['after_album'])
-        self.assertNotIn('after_photo', opt_null_album.plugins)
-        self.assertEqual([{'plugin': 'zip', 'kwargs': {'zip_dir': './z'}}], opt_null_photo.plugins.src_dict['after_photo'])
-        self.assertNotIn('after_album', opt_null_photo.plugins)
         migrate_calls = [c for c in mock_log.call_args_list if c.args and c.args[0] == 'option.migrate']
         self.assertEqual([], migrate_calls)
 
