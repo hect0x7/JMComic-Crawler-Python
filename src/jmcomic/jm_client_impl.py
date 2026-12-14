@@ -2150,6 +2150,8 @@ class PhotoConcurrentFetcherProxy(JmcomicClient):
     ```
     """
     client_key = 'photo_concurrent_fetcher_proxy'
+    # 代理自身持有的实例属性；其余属性写入统一转发给内层 client，避免在代理实例上产生遮蔽
+    _proxy_attrs = frozenset({'client', 'executors', 'future_dict', 'lock'})
 
     class FutureWrapper:
         def __init__(self, future, after_done_callback):
@@ -2203,7 +2205,7 @@ class PhotoConcurrentFetcherProxy(JmcomicClient):
                     and callable(getattr(client, method))
                     and method not in proxy_methods
             ):
-                setattr(self, method, getattr(client, method))
+                object.__setattr__(self, method, getattr(client, method))
 
     def get_album_detail(self, album_id, allow_redirect=True) -> JmAlbumDetail:
         album_id = JmcomicText.parse_to_jm_id(album_id)
@@ -2283,3 +2285,18 @@ class PhotoConcurrentFetcherProxy(JmcomicClient):
 
     def __getattr__(self, item):
         return getattr(self.client, item)
+
+    def __setattr__(self, key, value):
+        if key in self._proxy_attrs or 'client' not in self.__dict__:
+            object.__setattr__(self, key, value)
+            return
+        if key in self.__dict__:
+            # 覆盖已绑定到代理实例上的路由方法时同步更新，避免旧方法遮蔽内层改动
+            object.__setattr__(self, key, value)
+        setattr(self.client, key, value)
+
+    def __getitem__(self, item):
+        return self.client[item]
+
+    def __setitem__(self, key, value):
+        self.client[key] = value

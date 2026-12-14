@@ -738,10 +738,6 @@ class JmOption:
         """
         if client is None:
             return client
-        if isinstance(client, PhotoConcurrentFetcherProxy):
-            # 代理把请求交给内层客户端，登录态也要写到同一个实例。
-            self.sync_client_auth(client.client)
-            return client
         merged_cookies = self.resolve_auth_cookies()
         if merged_cookies:
             client['cookies'] = merged_cookies

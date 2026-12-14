@@ -387,10 +387,24 @@ class Test_Jm_User_Extra(unittest.TestCase):
         proxy = option.build_jm_client()
         self.addCleanup(proxy.executors.shutdown)
         cached = proxy.client
-        # 直接写 client['cookies'] 只更新传输层 Cookie，不耦合篡改 jwt_token
-        cached['cookies'] = {'AVS': 'other'}
+        # 代理对象的属性读写与下标访问统一透传到内层 client，不产生代理层遮蔽
+        proxy.jwt_token = 'proxy-manual-token'
+        self.assertEqual(cached.jwt_token, 'proxy-manual-token')
+        self.assertEqual(proxy.jwt_token, 'proxy-manual-token')
+        self.assertNotIn('jwt_token', proxy.__dict__)
+        self.assertNotIn('future_dict', cached.__dict__)
+        # 直接写 proxy['cookies'] 只更新内层传输层 Cookie，不耦合篡改 jwt_token
+        proxy['cookies'] = {'AVS': 'other'}
+        self.assertEqual(cached['cookies'], {'AVS': 'other'})
+        self.assertEqual(proxy['cookies'], {'AVS': 'other'})
+        self.assertEqual(cached.jwt_token, 'proxy-manual-token')
+        # 验证代理发出的请求实际使用透传更新后的令牌
+        req_kwargs = {}
+        proxy.decide_headers_and_ts(req_kwargs, '/tags_favorite')
+        self.assertEqual(req_kwargs['headers']['Authorization'], 'Bearer proxy-manual-token')
+        # 恢复内层令牌并验证 option.update_cookies / update_auth 透传到代理内层客户端
+        option.sync_client_auth(proxy)
         self.assertEqual(cached.jwt_token, 'api-token')
-        # 通过 option 更新 Cookie/身份时会经 sync_client_auth 透传到代理内层客户端
         option.update_cookies({'lang': 'zh'})
         self.assertEqual(cached.jwt_token, 'api-token')
         option.update_cookies({'AVS': 'other'})
