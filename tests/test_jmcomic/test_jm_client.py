@@ -3,91 +3,41 @@ from types import SimpleNamespace
 from typing import Dict, List, Union
 from unittest.mock import Mock
 
+from jmcomic.common import Postman
 from test_jmcomic import *
 
 
 class Test_Client(JmTestConfigurable):
 
-    def test_add_favorite_album_uses_ajax_form_post(self):
-        client = object.__new__(JmHtmlClient)
-        response = SimpleNamespace(
-            status_code=200,
-            url='https://example.com/ajax/favorite_album',
-            redirect_count=0,
-            text='{"status": 1}',
-            json=lambda: {'status': 1},
-        )
-        client.post = Mock(return_value=response)
+    def test_add_and_delete_favorite_album_use_ajax_form_post(self):
+        client = JmHtmlClient(Postman(), ['example.com'])
+        added = http_response('{"status": 1}', 'https://example.com/ajax/favorite_album')
+        deleted = http_response('{"status": 1}', 'https://example.com/ajax/delete_favorite_album')
+        client.post = Mock(side_effect=[added, deleted])
 
-        result = JmHtmlClient.add_favorite_album(client, 21, 123)
+        self.assertIs(client.add_favorite_album(21, 123), added)
+        client.post.assert_called_once_with('/ajax/favorite_album', data={'album_id': '21', 'fid': '123'})
 
-        self.assertIs(result, response)
-        client.post.assert_called_once_with(
-            '/ajax/favorite_album',
-            data={
-                'album_id': '21',
-                'fid': '123',
-            },
-        )
-
-    def test_delete_favorite_album_uses_ajax_form_post(self):
-        client = object.__new__(JmHtmlClient)
-        response = SimpleNamespace(
-            status_code=200,
-            url='https://example.com/ajax/delete_favorite_album',
-            redirect_count=0,
-            text='{"status": 1}',
-            json=lambda: {'status': 1},
-        )
-        client.post = Mock(return_value=response)
-
-        result = JmHtmlClient.delete_favorite_album(client, 21)
-
-        self.assertIs(result, response)
-        client.post.assert_called_once_with(
-            '/ajax/delete_favorite_album',
-            data={
-                'album_id': '21',
-            },
-        )
+        client.post.reset_mock()
+        self.assertIs(client.delete_favorite_album(21), deleted)
+        client.post.assert_called_once_with('/ajax/delete_favorite_album', data={'album_id': '21'})
 
     def test_html_login_success(self):
-        from jmcomic.common import Postman
-        client = object.__new__(JmHtmlClient)
-        response = SimpleNamespace(
-            status_code=200,
-            redirect_count=0,
-            url='https://example.com/login',
-            text='{"status": 1, "msg": "ok"}',
-            content=b'{"status": 1, "msg": "ok"}',
-            json=lambda: {'status': 1, 'msg': 'ok'},
-            cookies={'AVS': 'test_avs'},
-        )
+        client = JmHtmlClient(Postman(), ['example.com'])
+        response = http_response('{"status": 1, "msg": "ok"}', 'https://example.com/login', cookies={'AVS': 'test_avs'})
         client.post = Mock(return_value=response)
-        client.postman = Postman({})
 
-        result = JmHtmlClient.login(client, 'test_user', 'test_pass')
-        self.assertIs(result, response)
+        self.assertIs(client.login('test_user', 'test_pass'), response)
         self.assertEqual(client._username, 'test_user')
         self.assertEqual(client['cookies']['AVS'], 'test_avs')
 
     def test_html_login_failure_raises(self):
-        from jmcomic.common import Postman
-        client = object.__new__(JmHtmlClient)
-        response = SimpleNamespace(
-            status_code=200,
-            redirect_count=0,
-            url='https://example.com/login',
-            text='{"status": 2, "errors": ["用户名称与密码不符合。"]}',
-            content='{"status": 2, "errors": ["用户名称与密码不符合。"]}'.encode('utf-8'),
-            json=lambda: {'status': 2, 'errors': ['用户名称与密码不符合。']},
-            cookies={},
-        )
+        client = JmHtmlClient(Postman(), ['example.com'])
+        response = http_response('{"status": 2, "errors": ["用户名称与密码不符合。"]}', 'https://example.com/login')
         client.post = Mock(return_value=response)
-        client.postman = Postman({})
 
         with self.assertRaises(JmcomicException):
-            JmHtmlClient.login(client, 'test_user', 'wrong_pass')
+            client.login('test_user', 'wrong_pass')
 
     def test_download_image(self):
         jm_photo_id = 'JM438516'
@@ -175,10 +125,8 @@ class Test_Client(JmTestConfigurable):
         ''')
 
         # 测试用例 - 多章本子
-        multi_photo_album_is = str_to_list('''
-        282293
-        122061
-        ''')
+        # 网页端的 282293 第 26 话缺少图片列表。
+        multi_photo_album_is = ['1212665' if client.is_html() else '282293', '122061']
 
         photo_dict: Dict[str, JmPhotoDetail] = multi_call(get_photo_detail, single_photo_album_is)
         album_dict: Dict[str, JmAlbumDetail] = multi_call(get_album_detail, single_photo_album_is)
@@ -816,10 +764,32 @@ class Test_Client(JmTestConfigurable):
         </div>
         <div class="row">
         '''
+        search_simplified_html = '''
+        <div class="well well-sm">
+            <span class="m-b-5 title-truncate">搜索: <span class="text-white">东方</span></span>
+            <span class="text-white">5734</span>
+            搜索结果 of 显示 <span class="text-white">1</span> to <span class="text-white">80</span>
+        </div>
+        <div class="row">
+        '''
+        search_variant_html = '''
+        <div class="well well-sm">
+            <span class="text-white">88</span>
+            搜寻结果 中 显示 <span class="text-white">1</span> 到 <span class="text-white">80</span>
+        </div>
+        <div class="row">
+        '''
         search_plus_html = '''
         <div class="well well-sm">
             <span class="text-white">10000+</span>
             搜索結果 中 顯示 <span class="text-white">1</span> 到 <span class="text-white">80</span>
+        </div>
+        <div class="row">
+        '''
+        category_simplified_html = '''
+        <div class="well well-sm">
+            <span class="text-white">10000+</span>
+            搜索结果 of 显示 <span class="text-white">1</span> to <span class="text-white">80</span>
         </div>
         <div class="row">
         '''
@@ -832,5 +802,23 @@ class Test_Client(JmTestConfigurable):
         <div class="row">
         '''
         self.assertEqual(JmPageTool.parse_html_to_search_page(search_html).total, 322)
+        self.assertEqual(JmPageTool.parse_html_to_search_page(search_simplified_html).total, 5734)
+        self.assertEqual(JmPageTool.parse_html_to_search_page(search_variant_html).total, 88)
         self.assertEqual(JmPageTool.parse_html_to_search_page(search_plus_html).total, 10000)
+        self.assertEqual(JmPageTool.parse_html_to_category_page(category_simplified_html).total, 10000)
         self.assertEqual(JmPageTool.parse_html_to_search_page(albums_html).total, 324192)
+
+    def test_category_constants(self):
+        self.assertEqual(JmMagicConstants.CATEGORY_MEIMAN, 'meiman')
+        self.assertEqual(JmMagicConstants.CATEGORY_ANOTHER_COSPLAY, 'another_cosplay')
+        self.assertEqual(JmMagicConstants.CATEGORY_DOUJIN_COSPLAY, 'doujin_cosplay')
+        self.assertEqual(JmMagicConstants.CATEGORY_ENGLISH_SITE, 'english_site')
+        self.assertEqual(JmMagicConstants.SUB_NO_MOSAIC, 'no_mosaic')
+        self.assertEqual(JmMagicConstants.SUB_COLORING, 'coloring')
+        self.assertEqual(JmMagicConstants.SUB_DOUJIN_NO_MOSAIC, 'no_mosaic')
+        self.assertEqual(JmMagicConstants.SUB_DOUJIN_COLORING, 'coloring')
+        self.assertEqual(JmMagicConstants.SUB_SHORT_NO_MOSAIC, 'no_mosaic')
+        self.assertEqual(JmMagicConstants.SUB_SHORT_COLORING, 'coloring')
+        self.assertEqual(JmMagicConstants.SUB_SINGLE_NO_MOSAIC, 'no_mosaic')
+        self.assertEqual(JmMagicConstants.SUB_SINGLE_COLORING, 'coloring')
+        self.assertEqual(JmMagicConstants.SUB_HANMAN_CHINESE, 'chinese')

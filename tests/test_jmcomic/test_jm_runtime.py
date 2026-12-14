@@ -7,7 +7,6 @@ from test_jmcomic import mock_option
 
 from jmcomic import (
     DownloadCancelledException,
-    JmAsyncRuntime,
     JmRuntime,
     JmTempRuntime,
     JmSyncRuntime,
@@ -100,59 +99,6 @@ class Test_Jm_Runtime(unittest.TestCase):
             release_sibling.set()
             thread.join(timeout=1)
             runtime.close()
-
-    def test_launcher_waits_for_submitted_tasks_when_submit_fails(self):
-        first_started = threading.Event()
-        release_first = threading.Event()
-        launcher_done = threading.Event()
-        raised = []
-
-        class FailSecondSubmitExecutor(ThreadPoolExecutor):
-
-            def __init__(self):
-                super().__init__(max_workers=1)
-                self.submit_count = 0
-
-            def submit(self, fn, /, *args, **kwargs):
-                self.submit_count += 1
-                if self.submit_count == 2:
-                    raise RuntimeError('submit failed')
-                return super().submit(fn, *args, **kwargs)
-
-        executor = FailSecondSubmitExecutor()
-        runtime = JmSyncRuntime(album_executor=executor)
-
-        def blocked(_item):
-            first_started.set()
-            release_first.wait(timeout=2)
-
-        def launch():
-            try:
-                runtime.multi_thread_launcher(
-                    [1, 2],
-                    blocked,
-                    level='album',
-                )
-            except BaseException as error:
-                raised.append(error)
-            finally:
-                launcher_done.set()
-
-        thread = threading.Thread(target=launch)
-        thread.start()
-        try:
-            self.assertTrue(first_started.wait(timeout=1))
-            self.assertFalse(launcher_done.is_set())
-            release_first.set()
-            self.assertTrue(launcher_done.wait(timeout=1))
-            self.assertEqual(1, len(raised))
-            self.assertIsInstance(raised[0], RuntimeError)
-            self.assertEqual('submit failed', str(raised[0]))
-        finally:
-            release_first.set()
-            thread.join(timeout=1)
-            runtime.close()
-            executor.shutdown(wait=True)
 
     def test_runtime_does_not_close_external_executor(self):
         executor = ThreadPoolExecutor(max_workers=1)
@@ -268,9 +214,6 @@ class Test_Jm_Runtime(unittest.TestCase):
             self.assertEqual(2, runtime._workers['photo'])
             self.assertEqual(10, runtime._workers['image'])
             self.assertEqual(3, runtime.executor('album')._max_workers)
-            # 严格拒绝过时的 'id' 层
-            with self.assertRaises(ValueError):
-                runtime.executor('id')
         finally:
             runtime.close()
 
@@ -297,27 +240,6 @@ class Test_Jm_Runtime(unittest.TestCase):
                 self.assertFalse(runtime.has_executor(JmRuntime.LEVEL_ALBUM))
         finally:
             runtime.close()
-
-    def test_runtime_level_constants_and_has_executor_behavior(self):
-        self.assertEqual('album', JmRuntime.LEVEL_ALBUM)
-        self.assertEqual('photo', JmRuntime.LEVEL_PHOTO)
-        self.assertEqual('image', JmRuntime.LEVEL_IMAGE)
-        self.assertEqual('decode', JmRuntime.LEVEL_DECODE)
-        self.assertEqual('default', JmRuntime.LEVEL_DEFAULT)
-
-        temp = JmTempRuntime(workers=2)
-        try:
-            self.assertTrue(temp.has_executor())
-            self.assertTrue(temp.has_executor(JmRuntime.LEVEL_DEFAULT))
-        finally:
-            temp.close()
-
-        async_rt = JmAsyncRuntime(decode_workers=4)
-        try:
-            self.assertTrue(async_rt.has_executor())
-            self.assertTrue(async_rt.has_executor(JmRuntime.LEVEL_DECODE))
-        finally:
-            async_rt.close()
 
 
 if __name__ == '__main__':

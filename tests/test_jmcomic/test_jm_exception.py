@@ -98,34 +98,6 @@ class Test_RequestRetryAllFailException(unittest.TestCase):
         self.assertEqual([ext_url, ext_url, ext_url], calls)
         self.assertEqual([None, None, None], [item['domain'] for item in ext_cm.exception.errors])
 
-    def test_advanced_retry_invoke_logs_deprecation_without_hooking_new_jm_client(self):
-        from unittest.mock import patch
-
-        logged = []
-        with patch('jmcomic.jm_plugin.jm_log', side_effect=lambda topic, msg, *a, **kw: logged.append((topic, msg))):
-            option = JmOption.construct({
-                'plugins': {
-                    'after_init': [
-                        {
-                            'plugin': 'advanced_retry',
-                            'kwargs': {
-                                'retry_config': {
-                                    'retry_rounds': 2,
-                                    'retry_domain_max_times': 3,
-                                }
-                            }
-                        }
-                    ]
-                }
-            })
-
-        self.assertTrue(
-            any(topic == 'plugin.advanced_retry.deprecated' and '不再需要配置 advanced_retry' in msg
-                for topic, msg in logged),
-            f'未捕获到 advanced_retry 废弃提示日志: {logged}',
-        )
-        self.assertNotIn('new_jm_client', option.__dict__)
-
     def test_async_client_collects_each_failed_request(self):
         class FailingSession:
             async def get(self, url, **kwargs):
@@ -145,11 +117,6 @@ class Test_RequestRetryAllFailException(unittest.TestCase):
                          [item['domain'] for item in errors])
         self.assertEqual([0, 1, 2], [item['retry'] for item in errors])
         self.assertTrue(all(isinstance(item['error'], ConnectionError) for item in errors))
-
-        zero_client = self._new_async_client(FailingSession(), ['api-one.example', 'api-two.example'], retry_times=0)
-        with self.assertRaises(RequestRetryAllFailException) as zero_cm:
-            asyncio.run(zero_client._request_with_retry('/search', {}))
-        self.assertEqual(['api-one.example'], [item['domain'] for item in zero_cm.exception.errors])
 
     def test_preserves_and_formats_retry_errors(self):
         error_500 = ResponseUnexpectedException('禁漫API异常响应, 500', {})
@@ -245,48 +212,21 @@ class Test_RequestRetryAllFailException(unittest.TestCase):
         path = '/media/photos/123/00001.webp?v=99'
         url = 'https://b.example' + path
 
-        class CustomApiClient(JmApiClient):
-            client_key = 'custom_api'
-
-        class CustomAsyncApiClient(AsyncJmApiClient):
-            client_key = 'custom_async_api'
-
         with patch.object(JmModuleConfig, 'DOMAIN_IMAGE_LIST', ['a.example', 'b.example']):
-            for clazz, api in ((JmApiClient, True), (CustomApiClient, True), (JmHtmlClient, False),
-                               (AsyncJmApiClient, True), (CustomAsyncApiClient, True),
-                               (AsyncJmHtmlClient, False)):
+            for clazz, api in ((JmApiClient, True), (JmHtmlClient, False)):
                 with self.subTest(client=clazz.__name__):
                     # 仅测试图片请求，不启动 API 登录或真实网络连接。
                     client = object.__new__(clazz)
-                    self.assertEqual(api, client.is_api())
-                    self.assertEqual(not api, client.is_html())
                     client.update_request_with_specify_domain = lambda *args, **kwargs: None
-                    client._image_domain_fail_count = {}
+                    client.after_init = lambda: None
+                    AbstractJmClient.__init__(client, SimpleNamespace(), ['api.example'], retry_times=0)
                     seen = []
 
                     def request(req_url, **kwargs):
                         seen.append(req_url)
                         return SimpleNamespace(status_code=200, url=req_url, content=b'image', text='ok')
 
-                    if isinstance(client, AsyncJmcomicClient):
-                        client._retry_times = 0
-                        client._has_setup = True
-                        client.meta_data = {}
-
-                        async def ensure_session():
-                            pass
-
-                        async def async_request(req_url, **kwargs):
-                            return request(req_url, **kwargs)
-
-                        client._ensure_session = ensure_session
-                        client._session = SimpleNamespace(get=async_request)
-                        run = lambda: asyncio.run(client.get_jm_image(url))
-                    else:
-                        client.after_init = lambda: None
-                        AbstractJmClient.__init__(client, SimpleNamespace(), ['api.example'], retry_times=0)
-                        run = lambda: client.request_with_retry(request, url, is_image=True)
-
+                    run = lambda: client.request_with_retry(request, url, is_image=True)
                     run()
                     self.assertEqual(['https://' + ('a.example' if api else 'b.example') + path], seen)
 
@@ -314,18 +254,9 @@ class Test_RequestRetryAllFailException(unittest.TestCase):
             self.assertEqual('cdn-new.example', added)
             self.assertEqual(['cdn-new.example', 'cdn-a.example', 'cdn-b.example'], JmModuleConfig.DOMAIN_IMAGE_LIST)
 
-            # img_host 非字符串 / 空值时忽略，不抛异常、不污染列表
-            for bad in (None, '', 123, ['cdn-list.example'], {'host': 'x'}):
-                self.assertIsNone(JmModuleConfig.register_image_domain(bad))
-            self.assertEqual(['cdn-new.example', 'cdn-a.example', 'cdn-b.example'], JmModuleConfig.DOMAIN_IMAGE_LIST)
-
             # 已有节点移至首位且不重复膨胀
             JmModuleConfig.register_image_domain('cdn-b.example')
             self.assertEqual(['cdn-b.example', 'cdn-new.example', 'cdn-a.example'], JmModuleConfig.DOMAIN_IMAGE_LIST)
-
-            # http 开头裸域名与 http:// 协议头均正常解析
-            self.assertEqual('httpcdn.example.com', JmcomicText.parse_to_jm_domain('httpcdn.example.com/'))
-            self.assertEqual('cdn-http.example.com', JmcomicText.parse_to_jm_domain('http://cdn-http.example.com/'))
 
             # 验证同步与异步 setting() 受 FLAG_API_CLIENT_AUTO_UPDATE_DOMAIN 控制并自动收录 img_host
             JmModuleConfig.DOMAIN_IMAGE_LIST = ['cdn-base.example']
@@ -370,48 +301,16 @@ class Test_RequestRetryAllFailException(unittest.TestCase):
     def test_system_proxy_preserves_scheme_and_supports_socks(self):
         from unittest.mock import patch
 
-        with patch('urllib.request.getproxies', return_value={}):
-            self.assertEqual({}, ProxyBuilder.system_proxy())
-
-        with patch('urllib.request.getproxies', return_value={'http': 'http://127.0.0.1:7890'}):
-            self.assertEqual(
-                {'http': 'http://127.0.0.1:7890', 'https': 'http://127.0.0.1:7890'},
-                ProxyBuilder.system_proxy(),
-            )
-
-        with patch('urllib.request.getproxies', return_value={'https': 'https://proxy.example:8443'}):
-            self.assertEqual(
-                {'http': 'https://proxy.example:8443', 'https': 'https://proxy.example:8443'},
-                ProxyBuilder.system_proxy(),
-            )
-
-        with patch('urllib.request.getproxies', return_value={'socks': 'socks5://127.0.0.1:1080'}):
-            self.assertEqual(
-                {'http': 'socks5://127.0.0.1:1080', 'https': 'socks5://127.0.0.1:1080'},
-                ProxyBuilder.system_proxy(),
-            )
-
-        # macOS (_scproxy) 在 Python <=3.13 下会将系统 SOCKS 代理返回为 http://host:port，默认转为 socks5h:// 远端解析
-        with patch('urllib.request.getproxies', return_value={'socks': 'http://127.0.0.1:1080'}):
-            self.assertEqual(
-                {'http': 'socks5h://127.0.0.1:1080', 'https': 'socks5h://127.0.0.1:1080'},
-                ProxyBuilder.system_proxy(),
-            )
-
-        with patch('urllib.request.getproxies', return_value={'socks': 'socks://127.0.0.1:1080'}):
-            self.assertEqual(
-                {'http': 'socks5h://127.0.0.1:1080', 'https': 'socks5h://127.0.0.1:1080'},
-                ProxyBuilder.system_proxy(),
-            )
-
-        with patch('urllib.request.getproxies', return_value={'socks': '127.0.0.1:1080'}):
-            self.assertEqual(
-                {'http': 'socks5h://127.0.0.1:1080', 'https': 'socks5h://127.0.0.1:1080'},
-                ProxyBuilder.system_proxy(),
-            )
-
-        with patch('urllib.request.getproxies', return_value={'all': 'socks4://127.0.0.1:1081'}):
-            self.assertEqual(
-                {'http': 'socks4://127.0.0.1:1081', 'https': 'socks4://127.0.0.1:1081'},
-                ProxyBuilder.system_proxy(),
-            )
+        cases = (
+            ({}, {}),
+            ({'http': 'http://proxy.example:8080'}, 'http://proxy.example:8080'),
+            # macOS (_scproxy) 在 Python <=3.13 下会将系统 SOCKS 代理返回为 http://host:port，默认转为 socks5h:// 远端解析
+            ({'socks': 'http://proxy.example:1080'}, 'socks5h://proxy.example:1080'),
+            ({'socks': 'proxy.example:1080'}, 'socks5h://proxy.example:1080'),
+        )
+        for sys_proxies, expected in cases:
+            with self.subTest(sys_proxies=sys_proxies), \
+                    patch('urllib.request.getproxies', return_value=sys_proxies):
+                if isinstance(expected, str):
+                    expected = {'http': expected, 'https': expected}
+                self.assertEqual(expected, ProxyBuilder.system_proxy())

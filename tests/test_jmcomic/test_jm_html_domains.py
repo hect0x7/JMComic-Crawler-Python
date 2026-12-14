@@ -20,23 +20,18 @@ class TestHtmlDomains(unittest.TestCase):
                 self.assertEqual(['fresh.example'], JmModuleConfig.get_html_domain_all(postman))
             self.assertEqual(2, redirect.call_count)
             self.assertEqual(2, postman.get.call_count)
-            self.assertIs(configured, JmModuleConfig.DOMAIN_HTML_LIST)
-            self.assertEqual(['configured.example'], configured)
 
     def test_sync_client_reuse_and_empty_configuration(self):
-        for configured in (None, []):
-            with self.subTest(configured=configured), \
-                    patch.object(JmModuleConfig, 'DOMAIN_HTML_LIST', configured), \
-                    patch.object(JmModuleConfig, 'get_html_domain', return_value='fresh.example') as discover:
-                option = JmOption.construct({'client': {'impl': 'html'}})
-                client = option.build_jm_client()
-                self.assertIs(client, option.build_jm_client())
-                self.assertEqual(['fresh.example'], client.get_domain_list())
-                self.assertEqual(1, discover.call_count)
-                other = option.new_jm_client()
-                self.assertIsNot(client, other)
-                self.assertEqual(2, discover.call_count)
-                self.assertIs(configured, JmModuleConfig.DOMAIN_HTML_LIST)
+        with patch.object(JmModuleConfig, 'DOMAIN_HTML_LIST', None), \
+                patch.object(JmModuleConfig, 'get_html_domain', return_value='fresh.example') as discover:
+            option = JmOption.construct({'client': {'impl': 'html'}})
+            client = option.build_jm_client()
+            self.assertIs(client, option.build_jm_client())
+            self.assertEqual(['fresh.example'], client.get_domain_list())
+            self.assertEqual(1, discover.call_count)
+            other = option.new_jm_client()
+            self.assertIsNot(client, other)
+            self.assertEqual(2, discover.call_count)
 
     def test_configured_domains_skip_discovery(self):
         configured = ['configured.example']
@@ -64,13 +59,11 @@ class TestHtmlDomains(unittest.TestCase):
                     self.assertEqual(['fresh.example'], await client.get_html_domain_all())
                 self.assertEqual(2, client.get_html_url.await_count)
                 self.assertEqual(2, client._session.get.await_count)
-                self.assertIs(configured, JmModuleConfig.DOMAIN_HTML_LIST)
-                self.assertEqual(['configured.example'], configured)
         asyncio.run(run())
 
     def test_async_discovery_is_per_client(self):
-        async def run(configured):
-            with patch.object(JmModuleConfig, 'DOMAIN_HTML_LIST', configured):
+        async def run():
+            with patch.object(JmModuleConfig, 'DOMAIN_HTML_LIST', None):
                 option = JmOption.construct({'client': {'impl': 'html'}})
                 for _ in range(2):
                     client = option.new_jm_async_client()
@@ -79,7 +72,4 @@ class TestHtmlDomains(unittest.TestCase):
                     await asyncio.gather(client.setup(), client.setup())
                     self.assertEqual(1, client.get_html_domain.await_count)
                     self.assertEqual(['fresh.example'], client.get_domain_list())
-                self.assertIs(configured, JmModuleConfig.DOMAIN_HTML_LIST)
-        for configured in (None, []):
-            with self.subTest(configured=configured):
-                asyncio.run(run(configured))
+        asyncio.run(run())

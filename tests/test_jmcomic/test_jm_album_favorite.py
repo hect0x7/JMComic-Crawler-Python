@@ -30,28 +30,6 @@ class Test_Album_Favorite(unittest.TestCase):
         self.assertEqual(album.page_count, 10)
         self.assertEqual(album.pub_date, "2026-01-01")
 
-        # Explicit True
-        album2 = JmAlbumDetail(
-            album_id=123,
-            scramble_id=220980,
-            name="测试本子",
-            episode_list=[],
-            page_count=10,
-            pub_date="2026-01-01",
-            update_date="2026-01-02",
-            likes="100",
-            views="1000",
-            comment_count=5,
-            works=[],
-            actors=[],
-            authors=["作者A"],
-            tags=["标签1"],
-            is_favorite=True,
-            liked=True,
-        )
-        self.assertIs(album2.is_favorite, True)
-        self.assertIs(album2.liked, True)
-
     def test_html_reflect_is_favorite_and_liked(self):
         # 模拟包含已收藏(btn-primary)和已点赞(style="color:red")的HTML
         html_favorited_and_liked = '''

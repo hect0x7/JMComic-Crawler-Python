@@ -114,14 +114,16 @@ class Test_Release(unittest.TestCase):
 
         self.assertEqual(release.count_release_entries(body), 3)
 
-    def test_python_39_remains_install_compatible(self):
+    def test_python_310_minimum_requirement(self):
         pyproject = (PROJECT_ROOT / "pyproject.toml").read_text(encoding="utf-8")
         setup_py = (PROJECT_ROOT / "setup.py").read_text(encoding="utf-8")
 
-        self.assertIn('requires-python = ">=3.9"', pyproject)
-        self.assertIn('python_requires=">=3.9"', setup_py)
-        self.assertIn("Programming Language :: Python :: 3.9", pyproject)
-        self.assertIn("Programming Language :: Python :: 3.9", setup_py)
+        self.assertIn('requires-python = ">=3.10"', pyproject)
+        self.assertIn('python_requires=">=3.10"', setup_py)
+        self.assertNotIn("Programming Language :: Python :: 3.9", pyproject)
+        self.assertNotIn("Programming Language :: Python :: 3.9", setup_py)
+        self.assertIn("Programming Language :: Python :: 3.10", pyproject)
+        self.assertIn("Programming Language :: Python :: 3.10", setup_py)
 
 
 if __name__ == "__main__":

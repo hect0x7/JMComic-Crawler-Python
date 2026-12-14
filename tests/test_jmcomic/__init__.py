@@ -3,6 +3,8 @@ import sys
 import time
 import unittest
 
+from curl_cffi.requests import Response
+
 # noinspection PyUnresolvedReferences
 import jmcomic
 from jmcomic import *
@@ -69,6 +71,19 @@ def multi_call(func, iter_objs, launcher=multi_thread_launcher, wait=True):
 skip_time_cost_log = os.path.exists('./.idea')
 
 cost_time_dict = {}
+
+
+def http_response(text: str, url: str, status_code: int = 200, redirect_count: int = 0,
+                  cookies: dict | None = None) -> Response:
+    """用真实 HTTP 响应对象承载离线快照，text 和 json() 均由原始内容解析。"""
+    resp = Response()
+    resp.url = url
+    resp.status_code = status_code
+    resp.redirect_count = redirect_count
+    resp.content = text.encode()
+    if cookies:
+        resp.cookies.update(cookies)
+    return resp
 
 
 def mock_option(auth=None, **kwargs):

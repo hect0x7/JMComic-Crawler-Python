@@ -162,6 +162,9 @@ for album_id, title in page:
 page = client.search_site(search_query='427413')
 album: JmAlbumDetail = page.single_album
 print(album.tags)
+
+# 按年份与月份筛选（双端均支持）；移动端另支持按最旧排序（ORDER_BY_OLD）
+page = client.search_site(search_query='东方', year=2025, month=1, order_by=JmMagicConstants.ORDER_BY_OLD)
 ```
 
 ## 搜索并下载本子
@@ -437,6 +440,44 @@ try:
         print(f'今日重复签到: {checkin_resp.msg}')
 except JmcomicException as e:
     print(f'签到失败: {e}')
+
+# 移动端另支持按日期补签（网页端不支持 date 参数）
+# checkin_resp = client.daily_checkin(date='2026-12-01')
+```
+
+## 点赞、观看历史、追更与个人资料
+
+登录后，除收藏夹与签到外，还可以通过 `client` 直接使用以下常用账号能力（同步与异步均支持）：
+
+```python
+from jmcomic import *
+
+client = JmOption.default().new_jm_client()
+client.login('你的用户名', '你的密码')
+
+# --- 只读查询（可直接运行，不会修改账号状态） ---
+
+# 查看观看历史（支持 watch_list_gen 自动翻页）
+history_page: JmWatchListPage = client.watch_list(page=1)
+for aid, title in history_page:
+    print(aid, title)
+
+# 查看追更列表（支持 album_tracking_gen 自动翻页）
+tracking_page: JmTrackingPage = client.album_tracking(page=1)
+
+# 查看个人资料（只读，自动剔除密码字段；两端返回字段以各自站点为准）
+profile: dict = client.get_user_profile()
+
+# 仅移动端 API 支持的只读查询：查询系列作品追更状态（单本固定返回 False）、查看收藏标签
+# tracked: bool = client.is_album_tracked('427413')
+# tags: list = client.get_favorite_tags()
+
+# --- 写操作（会修改账号状态，按需取消注释调用） ---
+# client.like_album('427413')                                  # 本子点赞
+# client.delete_watch_list('427413')                           # 移除观看历史
+# client.toggle_album_tracking('427413')                       # 切换追更（仅移动端 API）
+# client.update_favorite_tags('純愛', action='add')            # 收藏/移除标签（仅移动端 API）
+# client.delete_comment(comment_id='123456', album_id='427413')  # 删除评论（仅移动端 API）
 ```
 
 ## 分类 / 排行榜
@@ -461,6 +502,7 @@ cl = op.new_jm_client()
 # 调用分类接口
 # 根据下面的参数，这个调用的意义就是：
 # 在全部分类下，选择所有时间范围，按观看数排序后，获取第一页的本子
+# 网页端与移动端均支持传入 sub_category 筛选副分类（如 category=CATEGORY_DOUJIN, sub_category=SUB_DOUJIN_CHINESE）
 page: JmCategoryPage = cl.categories_filter(
     page=1,
     time=JmMagicConstants.TIME_ALL,  # 时间选择全部，具体可以写什么请见JmMagicConstants
@@ -500,6 +542,37 @@ try:
 except StopIteration:
     pass
 
+```
+
+## 每周必看、连载更新与热门发现
+
+除常规分类与排行榜外，`client` 还支持直接拉取禁漫的官方专题与日常发现内容（同步与异步均支持）：
+
+```python
+from jmcomic import *
+
+client = JmOption.default().new_jm_client()
+
+# 1. 每周必看（注意与按近7天观看量排行的 week_ranking 周榜区分）
+week_info = client.get_week()  # 获取全部期数（categories）与分栏（type: manga / another）
+latest_week: JmWeekPage = client.week_filter(week_type=JmMagicConstants.WEEK_TYPE_MANGA)
+for aid, title in latest_week:
+    print(aid, title)
+
+# 2. 每周连载更新（date='0' 为已完结，'1'~'7' 为周一至周日；ser_type 可选 all / manga / hanman）
+ser_page: JmSerializationPage = client.serialization(
+    date=JmMagicConstants.SERIALIZATION_DATE_FINISHED,
+    ser_type=JmMagicConstants.SERIALIZATION_TYPE_ALL,
+    page=1,
+)
+
+# 3. 热门搜索标签与最新更新
+hot_words: list = client.hot_tags()
+latest_page: JmSearchPage = client.latest(page=1)
+
+# 4. 以下仅移动端 API 支持：实时分类目录与随机推荐
+categories_meta: dict = client.get_categories()
+recommend_page: JmSearchPage = client.random_recommend()
 ```
 
 ## 高级搜索（分类/副分类）

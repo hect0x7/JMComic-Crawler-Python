@@ -258,9 +258,9 @@ Please check the documentation homepage → [jmcomic.readthedocs.io (Chinese lan
 
 ## Prerequisites
 
-* **Python 3.14** is recommended. CI currently only covers Python 3.10 and later.
+* **Python 3.14** is recommended. Minimum supported version is **Python 3.10**.
   > [!NOTE]
-  > Python 3.9 and earlier versions are no longer officially supported (EOL). You may encounter third-party library incompatibilities at any time if you use version 3.9 or below. Python 3.9 remains install-compatible, but is no longer included in CI.
+  > Python 3.9 and earlier versions are no longer officially supported (EOL). Starting from `2.7.16`, Python 3.9 and below are no longer supported.
 
 * Since this is a personal project, the documentation/examples may occasionally be out of sync. Please feel free to open an Issue for any clarifications.
 

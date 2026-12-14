@@ -25,7 +25,8 @@ setup(
     author_email='93357912+hect0x7@users.noreply.github.com',
     packages=find_packages("src"),
     package_dir={"": "src"},
-    python_requires=">=3.9",
+    package_data={"jmcomic": ["py.typed"]},
+    python_requires=">=3.10",
     install_requires=[
         'curl_cffi>=0.11.2',
         'PyYAML',
@@ -36,7 +37,6 @@ setup(
     classifiers=[
         "Development Status :: 4 - Beta",
         "Intended Audience :: Developers",
-        "Programming Language :: Python :: 3.9",
         "Programming Language :: Python :: 3.10",
         "Programming Language :: Python :: 3.11",
         "Programming Language :: Python :: 3.12",
