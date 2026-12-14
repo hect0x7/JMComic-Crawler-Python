@@ -603,7 +603,7 @@ class JmOption:
             domain_retry_strategy=domain_retry_strategy,
         )
         client._username = self.auth.get('username')
-        client._user_id, client._jwt_token = self._resolve_api_identity(explicit_cookies)
+        client._user_id, client.jwt_token = self._resolve_api_identity(explicit_cookies)
 
         # enable cache
         CacheRegistry.enable_client_cache_on_condition(self, client, cache)
@@ -690,7 +690,7 @@ class JmOption:
                 return None
             login_client = client if client is not None else self.new_jm_client(impl=target_impl, cache=False)
             resp = login_client.login(u, p)
-            self._set_auth(login_client['cookies'], login_client._user_id, login_client._jwt_token)
+            self._set_auth(login_client['cookies'], login_client._user_id, login_client.jwt_token)
             self.sync_client_auth(client)
             return resp
 
@@ -724,7 +724,7 @@ class JmOption:
                 return None
             try:
                 resp = await login_client.login(u, p)
-                self._set_auth(login_client['cookies'], login_client._user_id, login_client._jwt_token)
+                self._set_auth(login_client['cookies'], login_client._user_id, login_client.jwt_token)
             finally:
                 if temp_client is not None:
                     await temp_client.close()
@@ -747,7 +747,7 @@ class JmOption:
             client['cookies'] = merged_cookies
         client._username = self.auth.get('username')
         client._user_id = self.auth.get('user_id')
-        client._jwt_token = self.auth.get('jwt_token')
+        client.jwt_token = self.auth.get('jwt_token')
         return client
 
     def _sync_cached_client_auth(self):

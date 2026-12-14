@@ -48,6 +48,7 @@ class AbstractAsyncJmClient(AsyncJmcomicClient):
     option: JmOption | None = None
     _username: str | None
     _user_id: str | None
+    jwt_token: str | None
     _setup_lock: asyncio.Lock | None = None
     _setup_lock_loop: asyncio.AbstractEventLoop | None = None
 
@@ -107,7 +108,7 @@ class AbstractAsyncJmClient(AsyncJmcomicClient):
         self._domain_fail_count: dict[str, int] = {}
         self._image_domain_fail_count: dict[str, int] = {}
         self._username: str | None = option.auth.get('username')
-        self._user_id, self._jwt_token = option._resolve_api_identity(kwargs.get('cookies'))
+        self._user_id, self.jwt_token = option._resolve_api_identity(kwargs.get('cookies'))
         self._has_setup = False
 
     @classmethod
@@ -191,8 +192,6 @@ class AbstractAsyncJmClient(AsyncJmcomicClient):
 
     def __setitem__(self, key, value):
         if key == 'cookies':
-            if AbstractJmClient._overrides_avs(value, self.get_meta_data('cookies')):
-                self._user_id = self._jwt_token = None
             self.meta_data['cookies'] = dict(value) if value else {}
             return
         self.meta_data[key] = value
@@ -517,7 +516,9 @@ class AsyncJmHtmlClient(AbstractAsyncJmClient):
                      year: int | str | None = None,
                      month: int | str | None = None,
                      ) -> JmSearchPage:
-        """网页搜索。year 启用按年月筛选，未提供 year 时忽略 month。"""
+        """
+        网页搜索。year 启用按年月筛选，未提供 year 时忽略 month。
+        """
         params = {
             'main_tag': main_tag,
             'search_query': search_query,
@@ -553,7 +554,9 @@ class AsyncJmHtmlClient(AbstractAsyncJmClient):
         return JmPageTool.parse_html_to_category_page(response.text, page)
 
     async def get_categories(self) -> dict[str, Any]:
-        """仅移动端 API 客户端支持。"""
+        """
+        仅移动端 API 客户端支持。
+        """
         raise NotImplementedError('get_categories 仅移动端 API 客户端支持，请改用 impl="api"')
 
     async def serialization(self,
@@ -578,7 +581,9 @@ class AsyncJmHtmlClient(AbstractAsyncJmClient):
                                             JmMagicConstants.ORDER_BY_LATEST)
 
     async def random_recommend(self) -> JmSearchPage:
-        """仅移动端 API 客户端支持。"""
+        """
+        仅移动端 API 客户端支持。
+        """
         raise NotImplementedError('random_recommend 仅移动端 API 客户端支持，请改用 impl="api"')
 
     async def get_week(self) -> dict[str, list[dict[str, str]]]:
@@ -634,7 +639,7 @@ class AsyncJmHtmlClient(AbstractAsyncJmClient):
 
         self['cookies'] = {**req_cookies, **new_cookies}
         self._username = username
-        self._user_id = self._jwt_token = None
+        self._user_id = self.jwt_token = None
         return response
 
     async def favorite_folder(self,
@@ -673,7 +678,9 @@ class AsyncJmHtmlClient(AbstractAsyncJmClient):
         return JmPageTool.parse_html_to_watch_list(response.text, page)
 
     async def delete_watch_list(self, album_id) -> JmJsonResp:
-        """从观看历史中移除本子（POST /ajax/remove_album_playlist，非幂等禁重试）。"""
+        """
+        从观看历史中移除本子（POST /ajax/remove_album_playlist，非幂等禁重试）。
+        """
         aid = JmcomicText.parse_to_jm_id(album_id)
         response = await self.post(
             self.API_REMOVE_WATCH_LIST,
@@ -694,7 +701,9 @@ class AsyncJmHtmlClient(AbstractAsyncJmClient):
         return JmPageTool.parse_html_to_album_tracking(response.text, page)
 
     async def get_user_profile(self, user_id: str | None = None, username: str = '') -> dict[str, Any]:
-        """读取用户资料。user_id 为移动端兼容参数，本端忽略。"""
+        """
+        读取用户资料。user_id 为移动端兼容参数，本端忽略。
+        """
         user = JmHtmlClient._resolve_favorite_username(self, username, 'get_user_profile')
         url = self.API_USER_PROFILE.format(username=user)
         response = await self.get_jm_html(url, allow_redirects=True)
@@ -1186,7 +1195,9 @@ class AsyncJmApiClient(AbstractAsyncJmClient):
         return JmPageTool.parse_api_to_search_page(resp.model_data, page)
 
     async def get_categories(self) -> dict[str, Any]:
-        """仅移动端 API 客户端支持，返回原始分类目录和区块。"""
+        """
+        仅移动端 API 客户端支持，返回原始分类目录和区块。
+        """
         resp = await self.req_api(self.API_CATEGORIES)
         return resp.res_data
 
@@ -1210,7 +1221,9 @@ class AsyncJmApiClient(AbstractAsyncJmClient):
         return JmPageTool.parse_api_to_album_list_page(resp.res_data, page)
 
     async def random_recommend(self) -> JmSearchPage:
-        """仅移动端 API 客户端支持。"""
+        """
+        仅移动端 API 客户端支持。
+        """
         resp = await self.req_api(self.API_RANDOM_RECOMMEND)
         return JmPageTool.parse_api_to_album_list_page(resp.res_data, 1)
 
@@ -1243,25 +1256,32 @@ class AsyncJmApiClient(AbstractAsyncJmClient):
         return JmApiClient._check_user_action(resp)
 
     async def watch_list(self, page: int = 1, username: str = '') -> JmWatchListPage:
-        """username 为网页端兼容参数，本端忽略。"""
+        """
+        username 为网页端兼容参数，本端忽略。
+        """
         ExceptionTool.require_true(page >= 1, 'page 必须大于等于 1')
         resp = await self.req_api(self.API_WATCH_LIST, params={'page': page})
         return JmPageTool.parse_api_to_watch_list(resp.res_data, page)
 
     async def delete_watch_list(self, album_id) -> JmApiResp:
-        """从观看历史中移除本子。"""
+        """
+        从观看历史中移除本子。
+        """
         aid = JmcomicText.parse_to_jm_id(album_id)
         resp = await self.req_api(self.API_WATCH_LIST, get=False, data={'id': aid}, retry_times=0)
         return JmApiClient._check_user_action(resp)
 
     async def album_tracking(self, page: int = 1, username: str = '') -> JmTrackingPage:
-        """username 为网页端兼容参数，本端忽略。"""
+        """
+        username 为网页端兼容参数，本端忽略。
+        """
         ExceptionTool.require_true(page >= 1, 'page 必须大于等于 1')
         resp = await self.req_api(self.API_ALBUM_TRACKING, get=False, data={'page': page})
         return JmPageTool.parse_api_to_album_tracking(resp.res_data, page)
 
     async def is_album_tracked(self, album_id) -> bool:
-        """仅移动端 API 客户端支持。查询系列作品的追更状态，包括已完结的系列。
+        """
+        仅移动端 API 客户端支持。查询系列作品的追更状态，包括已完结的系列。
 
         对于单本（`series_id` 为 0），加入追更列表后，服务端状态接口仍返回 `False`。
         """
@@ -1270,13 +1290,17 @@ class AsyncJmApiClient(AbstractAsyncJmClient):
         return bool(resp.res_data)
 
     async def toggle_album_tracking(self, album_id) -> JmApiResp:
-        """仅移动端 API 客户端支持。翻转本子追更状态。"""
+        """
+        仅移动端 API 客户端支持。翻转本子追更状态。
+        """
         aid = JmcomicText.parse_to_jm_id(album_id)
         resp = await self.req_api(self.API_ALBUM_SERTRACKING, get=False, data={'id': aid}, retry_times=0)
         return JmApiClient._check_user_action(resp)
 
     async def get_user_profile(self, user_id: str | None = None, username: str = '') -> dict[str, Any]:
-        """username 为网页端兼容参数，本端忽略。"""
+        """
+        username 为网页端兼容参数，本端忽略。
+        """
         if user_id is None:
             ExceptionTool.require_true(self._user_id is not None, 'get_user_profile 需要传入 user_id 或先调用 login')
             user_id = self._user_id
@@ -1284,7 +1308,9 @@ class AsyncJmApiClient(AbstractAsyncJmClient):
         return JmPageTool.parse_api_to_user_profile(resp.res_data)
 
     async def delete_comment(self, comment_id, album_id=None) -> JmApiResp:
-        """仅移动端 API 客户端支持。删除评论。"""
+        """
+        仅移动端 API 客户端支持。删除评论。
+        """
         data = {'comment_id': str(comment_id)}
         if album_id is not None:
             data['aid'] = JmcomicText.parse_to_jm_id(album_id)
@@ -1292,12 +1318,16 @@ class AsyncJmApiClient(AbstractAsyncJmClient):
         return JmApiClient._check_user_action(resp)
 
     async def get_favorite_tags(self) -> list[str]:
-        """仅移动端 API 客户端支持。读取收藏标签。"""
+        """
+        仅移动端 API 客户端支持。读取收藏标签。
+        """
         resp = await self.req_api(self.API_TAGS_FAVORITE)
         return JmPageTool.parse_api_to_favorite_tags(resp.res_data)
 
     async def update_favorite_tags(self, tags: str | list[str], action: str = 'add') -> JmApiResp:
-        """仅移动端 API 客户端支持。添加或移除收藏标签。"""
+        """
+        仅移动端 API 客户端支持。添加或移除收藏标签。
+        """
         data = JmApiClient._build_favorite_tags_data(tags, action)
         resp = await self.req_api(self.API_TAGS_FAVORITE_UPDATE, get=False, data=data, retry_times=0)
         return JmApiClient._check_user_action(resp)
@@ -1321,7 +1351,7 @@ class AsyncJmApiClient(AbstractAsyncJmClient):
         self['cookies'] = {**req_cookies, **dict(resp.resp.cookies), 'AVS': avs}
         self._username = username
         self._user_id = str(res_data['uid']) if 'uid' in res_data else None
-        self._jwt_token = res_data.get('jwttoken') or None
+        self.jwt_token = res_data.get('jwttoken') or None
         return resp
 
     async def favorite_folder(self,

@@ -202,8 +202,8 @@ async with option.new_jm_async_client() as client:
 
 - 创建同步或异步 client 时，新 client 不继承原来的 `user_id` 和 `jwt_token`，`option.auth` 保持不变。
 - 调用 `option.update_cookies()` 或 `option.update_auth()` 时清除旧身份。若同时提供新会话的用户 ID 和令牌，`update_auth()` 会保存新值。
-- 直接给 `client['cookies']` 赋值时，只清除这个 client 的旧移动端身份。
-- 单次 `req_api()` 调用不会自动带上旧令牌，也不会改变 client 的登录态。请求外部绝对地址时，默认不发送客户端的 cookies 和令牌。
+- 直接给 `client['cookies']` 赋值只更新传输层 Cookie；如需调整单个 client 的移动端令牌，可直接读写 `client.jwt_token`，或通过 `option.update_auth()` / `option.sync_client_auth()` 同步。
+- 单次 `req_api()` 传入不同 `AVS` 时，不会自动带上旧令牌，也不会改变 client 的登录态。
 
 ### 3.4 保存配置文件
 

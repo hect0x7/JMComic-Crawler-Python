@@ -257,7 +257,7 @@ class Test_Favorite(unittest.TestCase):
         sync_client._domain_fail_lock = threading.Lock()
         sync_client._domain_fail_count = {}
         sync_client._image_domain_fail_count = {}
-        sync_client._jwt_token = None
+        sync_client.jwt_token = None
 
         with self.assertRaises(Exception):
             sync_client.toggle_favorite_album('422866')
@@ -280,7 +280,7 @@ class Test_Favorite(unittest.TestCase):
                 raise OSError('timeout')
 
         async_client = object.__new__(AsyncJmApiClient)
-        async_client._jwt_token = None
+        async_client.jwt_token = None
         async_client._session = FailingAsyncSession()
         async_client._domain_list = ['d1.example', 'd2.example']
         async_client._retry_times = 3

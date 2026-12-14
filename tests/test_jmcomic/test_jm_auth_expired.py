@@ -133,7 +133,7 @@ class TestAuthExpiredAndEmptyData(unittest.TestCase):
                 ts = int(kwargs['headers']['tokenparam'].split(',')[0])
                 body = {
                     'code': 401,
-                    'data': _encrypt_api_data({'status': 'fail', 'msg': '請先登入會員'}, ts),
+                    'data': _encrypt_api_data({'status': 'fail', 'msg': '请先登入会员'}, ts),
                     'errorMsg': '尚未登入',
                 }
             return _make_raw_json_resp(url, body, status_code=401)
@@ -634,7 +634,7 @@ class TestAuthExpiredAndEmptyData(unittest.TestCase):
             retry_times=0,
         )
         html_cli['cookies'] = {'AVS': 'stale_html_avs', 'keep': '1'}
-        html_cli._user_id, html_cli._jwt_token = '77', 'old-token'
+        html_cli._user_id, html_cli.jwt_token = '77', 'old-token'
 
         with self.assertRaises(ResponseUnexpectedException):
             html_cli.login('alice', 'secret')
@@ -642,7 +642,7 @@ class TestAuthExpiredAndEmptyData(unittest.TestCase):
         self.assertEqual(sync_html_seen[-1]['client_cookies_during'], {'AVS': 'stale_html_avs', 'keep': '1'})
         self.assertEqual(html_cli['cookies'], {'AVS': 'stale_html_avs', 'keep': '1'})
         self.assertIsNone(html_cli._username)
-        self.assertEqual((html_cli._user_id, html_cli._jwt_token), ('77', 'old-token'))
+        self.assertEqual((html_cli._user_id, html_cli.jwt_token), ('77', 'old-token'))
 
         sync_html_mode['omit_avs'] = False
         html_cli.login('alice', 'secret')
@@ -650,7 +650,7 @@ class TestAuthExpiredAndEmptyData(unittest.TestCase):
         self.assertEqual(html_cli['cookies'], {'keep': '1', 'AVS': 'new_html_avs', 'extra': '2'})
         self.assertEqual(html_cli._username, 'alice')
         self.assertIsNone(html_cli._user_id)
-        self.assertIsNone(html_cli._jwt_token)
+        self.assertIsNone(html_cli.jwt_token)
 
         # 3. 异步 HTML 登录仅在当前请求中去掉旧 AVS，成功后写入新 AVS。
         async_html_seen = []

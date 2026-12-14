@@ -92,8 +92,8 @@ class JmcomicText:
     pattern_html_cloudflare_challenge = compile(
         r'''(?i)<title>\s*Just a moment\.\.\.\s*</title>|\bid=["']challenge-form["']'''
     )
-    # 移动端加密响应体中的未登录提示关键字
-    API_AUTH_REQUIRED_KEYWORDS = ('請先登入', '请先登录', '尚未登入', '尚未登录')
+    # 移动端加密响应体中的未登录提示关键字（服务端部分接口会返回简繁混写的「请先登入会员」）
+    API_AUTH_REQUIRED_KEYWORDS = ('請先登入', '请先登入', '请先登录', '尚未登入', '尚未登录')
     # 移动端签到/补签成功提示关键字
     API_DAILY_SUCCESS_KEYWORDS = (
         'Jcoin',
@@ -760,7 +760,9 @@ class PatternTool:
 
 class JmPageTool:
     class HtmlElement:
-        """轻量 HTML DOM 节点，用于按卡片与区块边界提取页面元素。"""
+        """
+        轻量 HTML DOM 节点，用于按卡片与区块边界提取页面元素。
+        """
 
         def __init__(self, tag, attrs):
             self.tag = tag
@@ -780,7 +782,9 @@ class JmPageTool:
             return ''.join(child if isinstance(child, str) else child.text() for child in self.children)
 
     class HtmlElementParser(HTMLParser):
-        """基于标准库 HTMLParser 构建轻量元素树，自动完成字符实体解码。"""
+        """
+        基于标准库 HTMLParser 构建轻量元素树，自动完成字符实体解码。
+        """
 
         def __init__(self):
             super().__init__(convert_charrefs=True)

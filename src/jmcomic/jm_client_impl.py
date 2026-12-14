@@ -37,7 +37,7 @@ class AbstractJmClient(JmcomicClient):
         self.CLIENT_CACHE = None
         self._username: str | None = None  # help for favorite_folder method
         self._user_id: str | None = None  # help for check_in / get_daily method
-        self._jwt_token: str | None = None  # help for mobile API Bearer auth
+        self.jwt_token: str | None = None  # 移动端 API Bearer 鉴权令牌，可按需直接读写
         if domain_retry_strategy:
             domain_retry_strategy(self)
         self.enable_cache()
@@ -59,8 +59,6 @@ class AbstractJmClient(JmcomicClient):
         return self.postman[item]
 
     def __setitem__(self, key, value):
-        if key == 'cookies' and self._overrides_avs(value, self.get_meta_data('cookies')):
-            self._user_id = self._jwt_token = None
         self.postman[key] = value
 
     @staticmethod
@@ -634,7 +632,9 @@ class JmHtmlClient(AbstractJmClient):
         return JmPageTool.parse_html_to_category_page(resp.text, page)
 
     def get_categories(self) -> dict[str, Any]:
-        """仅移动端 API 客户端支持。"""
+        """
+        仅移动端 API 客户端支持。
+        """
         raise NotImplementedError('get_categories 仅移动端 API 客户端支持，请改用 impl="api"')
 
     def serialization(self,
@@ -659,7 +659,9 @@ class JmHtmlClient(AbstractJmClient):
                                       JmMagicConstants.ORDER_BY_LATEST)
 
     def random_recommend(self) -> JmSearchPage:
-        """仅移动端 API 客户端支持。"""
+        """
+        仅移动端 API 客户端支持。
+        """
         raise NotImplementedError('random_recommend 仅移动端 API 客户端支持，请改用 impl="api"')
 
     @classmethod
@@ -742,7 +744,7 @@ class JmHtmlClient(AbstractJmClient):
 
         self['cookies'] = {**req_cookies, **new_cookies}
         self._username = username
-        self._user_id = self._jwt_token = None
+        self._user_id = self.jwt_token = None
 
         return resp
 
@@ -788,7 +790,9 @@ class JmHtmlClient(AbstractJmClient):
         return JmPageTool.parse_html_to_watch_list(resp.text, page)
 
     def delete_watch_list(self, album_id) -> JmJsonResp:
-        """从观看历史中移除本子（POST /ajax/remove_album_playlist，非幂等禁重试）。"""
+        """
+        从观看历史中移除本子（POST /ajax/remove_album_playlist，非幂等禁重试）。
+        """
         aid = JmcomicText.parse_to_jm_id(album_id)
         resp = self.post(
             self.API_REMOVE_WATCH_LIST,
@@ -809,7 +813,9 @@ class JmHtmlClient(AbstractJmClient):
         return JmPageTool.parse_html_to_album_tracking(resp.text, page)
 
     def get_user_profile(self, user_id: str | None = None, username: str = '') -> dict[str, Any]:
-        """读取用户资料。user_id 为移动端兼容参数，本端忽略。"""
+        """
+        读取用户资料。user_id 为移动端兼容参数，本端忽略。
+        """
         user = self._resolve_favorite_username(self, username, 'get_user_profile')
         url = self.API_USER_PROFILE.format(username=user)
         resp = self.get_jm_html(url, allow_redirects=True)
@@ -1234,7 +1240,9 @@ class JmApiClient(AbstractJmClient):
         return JmPageTool.parse_api_to_search_page(resp.model_data, page)
 
     def get_categories(self) -> dict[str, Any]:
-        """仅移动端 API 客户端支持，返回原始分类目录和区块。"""
+        """
+        仅移动端 API 客户端支持，返回原始分类目录和区块。
+        """
         return self.req_api(self.API_CATEGORIES).res_data
 
     def serialization(self,
@@ -1257,7 +1265,9 @@ class JmApiClient(AbstractJmClient):
         return JmPageTool.parse_api_to_album_list_page(resp.res_data, page)
 
     def random_recommend(self) -> JmSearchPage:
-        """仅移动端 API 客户端支持。"""
+        """
+        仅移动端 API 客户端支持。
+        """
         resp = self.req_api(self.API_RANDOM_RECOMMEND)
         return JmPageTool.parse_api_to_album_list_page(resp.res_data, 1)
 
@@ -1425,25 +1435,32 @@ class JmApiClient(AbstractJmClient):
         return self._check_user_action(resp)
 
     def watch_list(self, page: int = 1, username: str = '') -> JmWatchListPage:
-        """username 为网页端兼容参数，本端忽略。"""
+        """
+        username 为网页端兼容参数，本端忽略。
+        """
         ExceptionTool.require_true(page >= 1, 'page 必须大于等于 1')
         resp = self.req_api(self.API_WATCH_LIST, params={'page': page})
         return JmPageTool.parse_api_to_watch_list(resp.res_data, page)
 
     def delete_watch_list(self, album_id) -> JmApiResp:
-        """从观看历史中移除本子。"""
+        """
+        从观看历史中移除本子。
+        """
         aid = JmcomicText.parse_to_jm_id(album_id)
         resp = self.req_api(self.API_WATCH_LIST, get=False, data={'id': aid}, retry_times=0)
         return self._check_user_action(resp)
 
     def album_tracking(self, page: int = 1, username: str = '') -> JmTrackingPage:
-        """username 为网页端兼容参数，本端忽略。"""
+        """
+        username 为网页端兼容参数，本端忽略。
+        """
         ExceptionTool.require_true(page >= 1, 'page 必须大于等于 1')
         resp = self.req_api(self.API_ALBUM_TRACKING, get=False, data={'page': page})
         return JmPageTool.parse_api_to_album_tracking(resp.res_data, page)
 
     def is_album_tracked(self, album_id) -> bool:
-        """仅移动端 API 客户端支持。查询系列作品的追更状态，包括已完结的系列。
+        """
+        仅移动端 API 客户端支持。查询系列作品的追更状态，包括已完结的系列。
 
         对于单本（`series_id` 为 0），加入追更列表后，服务端状态接口仍返回 `False`。
         """
@@ -1452,13 +1469,17 @@ class JmApiClient(AbstractJmClient):
         return bool(resp.res_data)
 
     def toggle_album_tracking(self, album_id) -> JmApiResp:
-        """仅移动端 API 客户端支持。翻转本子追更状态。"""
+        """
+        仅移动端 API 客户端支持。翻转本子追更状态。
+        """
         aid = JmcomicText.parse_to_jm_id(album_id)
         resp = self.req_api(self.API_ALBUM_SERTRACKING, get=False, data={'id': aid}, retry_times=0)
         return self._check_user_action(resp)
 
     def get_user_profile(self, user_id: str | None = None, username: str = '') -> dict[str, Any]:
-        """username 为网页端兼容参数，本端忽略。"""
+        """
+        username 为网页端兼容参数，本端忽略。
+        """
         if user_id is None:
             ExceptionTool.require_true(self._user_id is not None, 'get_user_profile 需要传入 user_id 或先调用 login')
             user_id = self._user_id
@@ -1466,7 +1487,9 @@ class JmApiClient(AbstractJmClient):
         return JmPageTool.parse_api_to_user_profile(resp.res_data)
 
     def delete_comment(self, comment_id, album_id=None) -> JmApiResp:
-        """仅移动端 API 客户端支持。删除评论。"""
+        """
+        仅移动端 API 客户端支持。删除评论。
+        """
         data = {'comment_id': str(comment_id)}
         if album_id is not None:
             data['aid'] = JmcomicText.parse_to_jm_id(album_id)
@@ -1474,7 +1497,9 @@ class JmApiClient(AbstractJmClient):
         return self._check_user_action(resp)
 
     def get_favorite_tags(self) -> list[str]:
-        """仅移动端 API 客户端支持。读取收藏标签。"""
+        """
+        仅移动端 API 客户端支持。读取收藏标签。
+        """
         resp = self.req_api(self.API_TAGS_FAVORITE)
         return JmPageTool.parse_api_to_favorite_tags(resp.res_data)
 
@@ -1493,7 +1518,9 @@ class JmApiClient(AbstractJmClient):
         return {'type': action, 'tags': ','.join(tag_list)}
 
     def update_favorite_tags(self, tags: str | list[str], action: str = 'add') -> JmApiResp:
-        """仅移动端 API 客户端支持。添加或移除收藏标签。"""
+        """
+        仅移动端 API 客户端支持。添加或移除收藏标签。
+        """
         data = self._build_favorite_tags_data(tags, action)
         resp = self.req_api(self.API_TAGS_FAVORITE_UPDATE, get=False, data=data, retry_times=0)
         return self._check_user_action(resp)
@@ -1507,7 +1534,7 @@ class JmApiClient(AbstractJmClient):
         """
         resp.require_success()
         # 部分动作只用外层 code 确认成功。
-        if resp.encoded_data in (None, '', []):
+        if resp.json().get('data') in (None, '', []):
             return resp
         data = resp.res_data
         if isinstance(data, dict) and (
@@ -1563,7 +1590,7 @@ class JmApiClient(AbstractJmClient):
         self['cookies'] = {**req_cookies, **dict(resp.resp.cookies), 'AVS': avs}
         self._username = username
         self._user_id = str(res_data['uid']) if 'uid' in res_data else None
-        self._jwt_token = res_data.get('jwttoken') or None
+        self.jwt_token = res_data.get('jwttoken') or None
 
         return resp
 
@@ -1940,21 +1967,13 @@ class JmApiClient(AbstractJmClient):
         })
         kwargs['headers'] = headers
 
-        # 只有站内路径和已配置的 HTTPS API 域名可以使用客户端的登录态。
-        is_route = url.startswith('/') and not target.netloc
-        is_api_domain = target.scheme == 'https' and target.netloc in self.get_domain_list()
-        if not (is_route or is_api_domain):
-            if kwargs.get('cookies') is None:
-                kwargs['cookies'] = {}
-            return ts
-
         if (
-                self._jwt_token
+                self.jwt_token
                 and path != self.API_LOGIN
                 and not AbstractJmClient._overrides_avs(kwargs.get('cookies'), self.get_meta_data('cookies'))
                 and not any(name.lower() == 'authorization' for name in headers)
         ):
-            headers['Authorization'] = f'Bearer {self._jwt_token}'
+            headers['Authorization'] = f'Bearer {self.jwt_token}'
 
         return ts
 
@@ -2261,10 +2280,6 @@ class PhotoConcurrentFetcherProxy(JmcomicClient):
             photo.scramble_id = scramble_id
 
         return photo
-
-    def __setitem__(self, key, value):
-        # 让内层客户端处理会话切换，不能绕过它直接改 Postman 的元数据。
-        self.client[key] = value
 
     def __getattr__(self, item):
         return getattr(self.client, item)

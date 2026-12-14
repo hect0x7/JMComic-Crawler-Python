@@ -185,7 +185,7 @@ class JmApiResp(JmJsonResp):
         data = json_data.get('data')
         if data == []:
             return json_data.get('errorMsg') == 'Authentication fail.'
-        if not isinstance(data, str) or not data:
+        if not isinstance(data, str) or not data or not data.isascii():
             return False
 
         try:
@@ -214,36 +214,36 @@ class JmApiResp(JmJsonResp):
 
     @property
     @field_cache()
-    def decoded_data(self) -> Any:
-        data = self.encoded_data
-        if not isinstance(data, str) or not data.isascii():
-            return data
-        return JmCryptoTool.decode_resp_data(data, self.ts)
+    def decoded_data(self) -> str:
+        return JmCryptoTool.decode_resp_data(self.encoded_data, self.ts)
 
     @property
-    def encoded_data(self) -> Any:
+    def encoded_data(self) -> str:
         return self.json()['data']
 
     def require_have_data(self):
-        data = self.encoded_data
+        data = self.json()['data']
         if data is None or data == '':
             ExceptionTool.raises_resp(f'响应数据为空: {self.text}', self)
-        if data == []:
+        if not isinstance(data, (str, bool)):
             ExceptionTool.raises_resp(f'data返回值异常: {self.text}', self)
 
     @property
     def res_data(self) -> Any:
         self.require_success()
         self.require_have_data()
-        raw = self.encoded_data
-        if isinstance(raw, str) and not raw.isascii():
+        raw = self.json()['data']
+        # /album_sertracking 等接口直接返回原生布尔值或明文提示字符串，无需 AES 解密
+        if not isinstance(raw, str) or not raw.isascii():
             return raw
-        data = self.decoded_data
-        return json.loads(data) if isinstance(data, str) else data
+        return json.loads(self.decoded_data)
 
     @property
     def model_data(self) -> AdvancedDict:
-        return AdvancedDict(self.res_data)
+        data = self.res_data
+        if not isinstance(data, dict):
+            ExceptionTool.raises_resp(f'响应数据不是dict类型: {self.text}', self)
+        return AdvancedDict(data)
 
 
 # album-comment
@@ -345,46 +345,65 @@ class JmUserClient:
     )
 
     def like_album(self, album_id) -> JmApiResp | JmJsonResp:
-        """给本子点赞。"""
+        """
+        给本子点赞。
+        """
         raise NotImplementedError
 
     def watch_list(self, page: int = 1, username: str = '') -> JmWatchListPage:
-        """读取观看历史。username 为网页端兼容参数，API 端忽略。"""
+        """
+        读取观看历史。username 为网页端兼容参数，API 端忽略。
+        """
         raise NotImplementedError
 
     def delete_watch_list(self, album_id) -> JmApiResp | JmJsonResp:
-        """从观看历史中移除本子。"""
+        """
+        从观看历史中移除本子。
+        """
         raise NotImplementedError
 
     def album_tracking(self, page: int = 1, username: str = '') -> JmTrackingPage:
-        """读取追更列表。username 为网页端兼容参数，API 端忽略。"""
+        """
+        读取追更列表。username 为网页端兼容参数，API 端忽略。
+        """
         raise NotImplementedError
 
     def is_album_tracked(self, album_id) -> bool:
-        """仅移动端 API 客户端支持。查询系列作品的追更状态，包括已完结的系列。
+        """
+        仅移动端 API 客户端支持。查询系列作品的追更状态，包括已完结的系列。
 
         对于单本（`series_id` 为 0），加入追更列表后，服务端状态接口仍返回 `False`。
         """
         raise NotImplementedError('is_album_tracked 仅移动端 API 客户端支持，请改用 impl="api"')
 
     def toggle_album_tracking(self, album_id) -> JmApiResp:
-        """仅移动端 API 客户端支持。翻转本子追更状态。"""
+        """
+        仅移动端 API 客户端支持。翻转本子追更状态。
+        """
         raise NotImplementedError('toggle_album_tracking 仅移动端 API 客户端支持，请改用 impl="api"')
 
     def get_user_profile(self, user_id: str | None = None, username: str = '') -> dict[str, Any]:
-        """读取用户资料。user_id 为 API 端兼容参数，username 为网页端兼容参数，由另一端忽略。"""
+        """
+        读取用户资料。user_id 为 API 端兼容参数，username 为网页端兼容参数，由另一端忽略。
+        """
         raise NotImplementedError
 
     def delete_comment(self, comment_id, album_id=None) -> JmApiResp:
-        """仅移动端 API 客户端支持。删除评论。"""
+        """
+        仅移动端 API 客户端支持。删除评论。
+        """
         raise NotImplementedError('delete_comment 仅移动端 API 客户端支持，请改用 impl="api"')
 
     def get_favorite_tags(self) -> list[str]:
-        """仅移动端 API 客户端支持。读取收藏标签。"""
+        """
+        仅移动端 API 客户端支持。读取收藏标签。
+        """
         raise NotImplementedError('get_favorite_tags 仅移动端 API 客户端支持，请改用 impl="api"')
 
     def update_favorite_tags(self, tags: str | list[str], action: str = 'add') -> JmApiResp:
-        """仅移动端 API 客户端支持。添加或移除收藏标签。"""
+        """
+        仅移动端 API 客户端支持。添加或移除收藏标签。
+        """
         raise NotImplementedError('update_favorite_tags 仅移动端 API 客户端支持，请改用 impl="api"')
 
     def login(self,
@@ -842,7 +861,9 @@ class JmSearchAlbumClient:
                            **JmSearchAlbumClient._search_date_params(year, month))
 
     def hot_tags(self) -> list[str]:
-        """获取漫画热门搜索标签。"""
+        """
+        获取漫画热门搜索标签。
+        """
         raise NotImplementedError
 
 
@@ -913,7 +934,9 @@ class JmCategoryClient:
                                       )
 
     def get_categories(self) -> dict[str, Any]:
-        """仅移动端 API 客户端支持，返回分类目录和推荐区块。"""
+        """
+        仅移动端 API 客户端支持，返回分类目录和推荐区块。
+        """
         raise NotImplementedError
 
     def serialization(self,
@@ -921,15 +944,21 @@ class JmCategoryClient:
                       ser_type: str = JmMagicConstants.SERIALIZATION_TYPE_ALL,
                       page: int = 1,
                       ) -> JmSerializationPage:
-        """获取指定日期、分类和页码的连载更新。"""
+        """
+        获取指定日期、分类和页码的连载更新。
+        """
         raise NotImplementedError
 
     def latest(self, page: int = 1) -> JmSearchPage:
-        """获取最新更新的本子，页码从 1 开始。"""
+        """
+        获取最新更新的本子，页码从 1 开始。
+        """
         raise NotImplementedError
 
     def random_recommend(self) -> JmSearchPage:
-        """仅移动端 API 客户端支持，获取随机推荐的本子。"""
+        """
+        仅移动端 API 客户端支持，获取随机推荐的本子。
+        """
         raise NotImplementedError
 
     def get_week(self) -> dict[str, list[dict[str, str]]]:
@@ -1200,11 +1229,15 @@ class JmcomicClient(
                           ser_type: str = JmMagicConstants.SERIALIZATION_TYPE_ALL,
                           page: int = 1,
                           ) -> Generator[JmSerializationPage, dict | None, None]:
-        """逐页获取连载更新，支持用 send 切换筛选条件或页码。"""
+        """
+        逐页获取连载更新，支持用 send 切换筛选条件或页码。
+        """
         yield from self.do_page_iter({'date': date, 'ser_type': ser_type}, page, self.serialization)
 
     def latest_gen(self, page: int = 1) -> Generator[JmSearchPage, dict | None, None]:
-        """逐页获取最新更新，移动端遇到空页或重复页时停止。"""
+        """
+        逐页获取最新更新，移动端遇到空页或重复页时停止。
+        """
         yield from self.do_page_iter({}, page, self.latest, until_empty=self.is_api())
 
     def week_filter_gen(self,
@@ -1262,7 +1295,6 @@ class AsyncJmcomicClient:
     """
 
     client_key = None
-    _jwt_token: str | None = None  # 直接实现异步接口的客户端可不使用 JWT
 
     # -- JmDetailClient --
 
@@ -1372,7 +1404,9 @@ class AsyncJmcomicClient:
                                  **JmSearchAlbumClient._search_date_params(year, month))
 
     async def hot_tags(self) -> list[str]:
-        """获取漫画热门搜索标签。"""
+        """
+        获取漫画热门搜索标签。
+        """
         raise NotImplementedError
 
     async def do_page_iter(self, params: dict, page: int, get_page_method, *,
@@ -1495,7 +1529,9 @@ class AsyncJmcomicClient:
                                             JmMagicConstants.ORDER_BY_VIEW)
 
     async def get_categories(self) -> dict[str, Any]:
-        """仅移动端 API 客户端支持，返回分类目录和推荐区块。"""
+        """
+        仅移动端 API 客户端支持，返回分类目录和推荐区块。
+        """
         raise NotImplementedError
 
     async def serialization(self,
@@ -1503,7 +1539,9 @@ class AsyncJmcomicClient:
                             ser_type: str = JmMagicConstants.SERIALIZATION_TYPE_ALL,
                             page: int = 1,
                             ) -> JmSerializationPage:
-        """获取指定日期、分类和页码的连载更新。"""
+        """
+        获取指定日期、分类和页码的连载更新。
+        """
         raise NotImplementedError
 
     def serialization_gen(self,
@@ -1511,19 +1549,27 @@ class AsyncJmcomicClient:
                           ser_type: str = JmMagicConstants.SERIALIZATION_TYPE_ALL,
                           page: int = 1,
                           ) -> AsyncGenerator[JmSerializationPage, dict | None]:
-        """逐页获取连载更新，支持用 asend 切换筛选条件或页码。"""
+        """
+        逐页获取连载更新，支持用 asend 切换筛选条件或页码。
+        """
         return self.do_page_iter({'date': date, 'ser_type': ser_type}, page, self.serialization)
 
     async def latest(self, page: int = 1) -> JmSearchPage:
-        """获取最新更新的本子，页码从 1 开始。"""
+        """
+        获取最新更新的本子，页码从 1 开始。
+        """
         raise NotImplementedError
 
     def latest_gen(self, page: int = 1) -> AsyncGenerator[JmSearchPage, dict | None]:
-        """逐页获取最新更新，移动端遇到空页或重复页时停止。"""
+        """
+        逐页获取最新更新，移动端遇到空页或重复页时停止。
+        """
         return self.do_page_iter({}, page, self.latest, until_empty=self.is_api())
 
     async def random_recommend(self) -> JmSearchPage:
-        """仅移动端 API 客户端支持，获取随机推荐的本子。"""
+        """
+        仅移动端 API 客户端支持，获取随机推荐的本子。
+        """
         raise NotImplementedError
 
     async def get_week(self) -> dict[str, list[dict[str, str]]]:
@@ -1547,7 +1593,9 @@ class AsyncJmcomicClient:
                         week_type: str = JmMagicConstants.WEEK_TYPE_MANGA,
                         page: int = 1,
                         ) -> AsyncGenerator[JmWeekPage, dict | None]:
-        """异步每周必看结果生成器，支持通过 asend 动态切换期数、分栏或页码。"""
+        """
+        异步每周必看结果生成器，支持通过 asend 动态切换期数、分栏或页码。
+        """
         params = {
             'category_id': category_id,
             'week_type': week_type,
@@ -1560,46 +1608,65 @@ class AsyncJmcomicClient:
     DAILY_ALREADY_CHECKED_IN_KEYWORDS = JmUserClient.DAILY_ALREADY_CHECKED_IN_KEYWORDS
 
     async def like_album(self, album_id) -> JmApiResp | JmJsonResp:
-        """给本子点赞。"""
+        """
+        给本子点赞。
+        """
         raise NotImplementedError
 
     async def watch_list(self, page: int = 1, username: str = '') -> JmWatchListPage:
-        """读取观看历史。username 为网页端兼容参数，API 端忽略。"""
+        """
+        读取观看历史。username 为网页端兼容参数，API 端忽略。
+        """
         raise NotImplementedError
 
     async def delete_watch_list(self, album_id) -> JmApiResp | JmJsonResp:
-        """从观看历史中移除本子。"""
+        """
+        从观看历史中移除本子。
+        """
         raise NotImplementedError
 
     async def album_tracking(self, page: int = 1, username: str = '') -> JmTrackingPage:
-        """读取追更列表。username 为网页端兼容参数，API 端忽略。"""
+        """
+        读取追更列表。username 为网页端兼容参数，API 端忽略。
+        """
         raise NotImplementedError
 
     async def is_album_tracked(self, album_id) -> bool:
-        """仅移动端 API 客户端支持。查询系列作品的追更状态，包括已完结的系列。
+        """
+        仅移动端 API 客户端支持。查询系列作品的追更状态，包括已完结的系列。
 
         对于单本（`series_id` 为 0），加入追更列表后，服务端状态接口仍返回 `False`。
         """
         raise NotImplementedError('is_album_tracked 仅移动端 API 客户端支持，请改用 impl="api"')
 
     async def toggle_album_tracking(self, album_id) -> JmApiResp:
-        """仅移动端 API 客户端支持。翻转本子追更状态。"""
+        """
+        仅移动端 API 客户端支持。翻转本子追更状态。
+        """
         raise NotImplementedError('toggle_album_tracking 仅移动端 API 客户端支持，请改用 impl="api"')
 
     async def get_user_profile(self, user_id: str | None = None, username: str = '') -> dict[str, Any]:
-        """读取用户资料。user_id 为 API 端兼容参数，username 为网页端兼容参数，由另一端忽略。"""
+        """
+        读取用户资料。user_id 为 API 端兼容参数，username 为网页端兼容参数，由另一端忽略。
+        """
         raise NotImplementedError
 
     async def delete_comment(self, comment_id, album_id=None) -> JmApiResp:
-        """仅移动端 API 客户端支持。删除评论。"""
+        """
+        仅移动端 API 客户端支持。删除评论。
+        """
         raise NotImplementedError('delete_comment 仅移动端 API 客户端支持，请改用 impl="api"')
 
     async def get_favorite_tags(self) -> list[str]:
-        """仅移动端 API 客户端支持。读取收藏标签。"""
+        """
+        仅移动端 API 客户端支持。读取收藏标签。
+        """
         raise NotImplementedError('get_favorite_tags 仅移动端 API 客户端支持，请改用 impl="api"')
 
     async def update_favorite_tags(self, tags: str | list[str], action: str = 'add') -> JmApiResp:
-        """仅移动端 API 客户端支持。添加或移除收藏标签。"""
+        """
+        仅移动端 API 客户端支持。添加或移除收藏标签。
+        """
         raise NotImplementedError('update_favorite_tags 仅移动端 API 客户端支持，请改用 impl="api"')
 
     async def login(self, username: str, password: str):

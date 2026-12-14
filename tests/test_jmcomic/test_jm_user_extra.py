@@ -250,17 +250,18 @@ class Test_Jm_User_Extra(unittest.TestCase):
 
     def test_jm_api_resp_native_bool_and_empty_data_contract(self):
         resp_false = JmApiResp(_make_api_resp(False, encrypt=False), 1700000000)
-        self.assertIs(resp_false.decoded_data, False)
         self.assertIs(resp_false.res_data, False)
+        with self.assertRaises(ResponseUnexpectedException):
+            _ = resp_false.model_data
 
         resp_true = JmApiResp(_make_api_resp(True, encrypt=False), 1700000000)
-        self.assertIs(resp_true.decoded_data, True)
         self.assertIs(resp_true.res_data, True)
 
         # /album_sertracking 等接口会在 data 中直接返回明文中文提示字符串
         resp_plain = JmApiResp(_make_api_resp('已取消追蹤!', encrypt=False), 1700000000)
-        self.assertEqual(resp_plain.decoded_data, '已取消追蹤!')
         self.assertEqual(resp_plain.res_data, '已取消追蹤!')
+        with self.assertRaises(ResponseUnexpectedException):
+            _ = resp_plain.model_data
 
         bad_resp = JmApiResp(_make_api_resp([], encrypt=False), 1700000000)
         with self.assertRaises(ResponseUnexpectedException):
@@ -282,19 +283,24 @@ class Test_Jm_User_Extra(unittest.TestCase):
         # Sync
         client, postman = self._new_sync_api(handler)
         client.login('user_a', 'pass_a')
-        self.assertEqual(client._jwt_token, 'jwt-token-abc')
+        self.assertEqual(client.jwt_token, 'jwt-token-abc')
         self.assertEqual(client.get_favorite_tags(), ['tagA'])
         self.assertEqual(postman.calls[1][2]['headers']['Authorization'], 'Bearer jwt-token-abc')
         self.assertEqual(postman.calls[1][2]['cookies']['AVS'], 'avs_1')
-        client.req_api('https://external.example.com/tags_favorite')
-        external = postman.calls[-1][2]
-        self.assertNotIn('Authorization', external['headers'])
-        self.assertEqual(external['cookies'], {})
-        self.assertEqual(client._jwt_token, 'jwt-token-abc')
-        # Re-login does not send stale Bearer and resets _jwt_token when omitted
+        # 自定义反代站或非内置域名完整 URL 仍应正常附带 Bearer；直接改 client.jwt_token 立即生效
+        client.req_api('http://proxy.example.com:8080/tags_favorite')
+        self.assertEqual(postman.calls[-1][2]['headers']['Authorization'], 'Bearer jwt-token-abc')
+        client.jwt_token = 'jwt-manual'
+        client.req_api('/tags_favorite')
+        self.assertEqual(postman.calls[-1][2]['headers']['Authorization'], 'Bearer jwt-manual')
+        # 单次请求覆盖不同 AVS 不附带旧 Bearer，且不修改客户端 jwt_token
+        client.req_api('/tags_favorite', cookies={'AVS': 'other'})
+        self.assertNotIn('Authorization', postman.calls[-1][2]['headers'])
+        self.assertEqual(client.jwt_token, 'jwt-manual')
+        # Re-login does not send stale Bearer and resets jwt_token when omitted
         client.login('user_a', 'pass_a')
         self.assertNotIn('Authorization', postman.calls[-1][2]['headers'])
-        self.assertIsNone(client._jwt_token)
+        self.assertIsNone(client.jwt_token)
 
         # Async
         login_calls['count'] = 0
@@ -303,15 +309,15 @@ class Test_Jm_User_Extra(unittest.TestCase):
             aclient, session = self._new_async_api(handler)
             try:
                 await aclient.login('user_a', 'pass_a')
-                self.assertEqual(aclient._jwt_token, 'jwt-token-abc')
+                self.assertEqual(aclient.jwt_token, 'jwt-token-abc')
                 self.assertEqual(await aclient.get_favorite_tags(), ['tagA'])
                 self.assertEqual(session.calls[1][2]['headers']['Authorization'], 'Bearer jwt-token-abc')
                 await aclient.req_api('/tags_favorite', cookies={'AVS': 'other'})
                 self.assertNotIn('Authorization', session.calls[-1][2]['headers'])
-                self.assertEqual(aclient._jwt_token, 'jwt-token-abc')
+                self.assertEqual(aclient.jwt_token, 'jwt-token-abc')
                 await aclient.login('user_a', 'pass_a')
                 self.assertNotIn('Authorization', session.calls[-1][2]['headers'])
-                self.assertIsNone(aclient._jwt_token)
+                self.assertIsNone(aclient.jwt_token)
             finally:
                 await aclient.close()
 
@@ -334,18 +340,18 @@ class Test_Jm_User_Extra(unittest.TestCase):
         option.login_with_option_auth(client=api)
         self.assertNotIn('jwt_token', option.deconstruct()['auth'])
         cached = option.build_jm_client()
-        self.assertEqual(cached._jwt_token, 'api-token')
+        self.assertEqual(cached.jwt_token, 'api-token')
 
         async def run_async():
             html = option.new_jm_async_client(impl='html')
             html._session = AccountSession(html_login)
             html._has_setup = True
             try:
-                self.assertEqual(html._jwt_token, 'api-token')
+                self.assertEqual(html.jwt_token, 'api-token')
                 await option.login_with_option_auth_async(client=html, force=True)
                 self.assertFalse(option._is_auth_logged_in(is_api=True))
                 self.assertEqual(cached['cookies']['AVS'], 'html-session')
-                self.assertIsNone(cached._jwt_token)
+                self.assertIsNone(cached.jwt_token)
             finally:
                 await html.close()
 
@@ -353,7 +359,7 @@ class Test_Jm_User_Extra(unittest.TestCase):
             async_api, _ = self._new_async_api(api_login)
             try:
                 await option.login_with_option_auth_async(client=async_api)
-                self.assertEqual(cached._jwt_token, 'api-token')
+                self.assertEqual(cached.jwt_token, 'api-token')
             finally:
                 await async_api.close()
 
@@ -369,11 +375,11 @@ class Test_Jm_User_Extra(unittest.TestCase):
         option.update_auth({'AVS': 'original'}, user_id='7001', jwt_token='api-token')
         other = option.new_jm_client(cookies={'AVS': 'other'})
         self.assertIsNone(other._user_id)
-        self.assertIsNone(other._jwt_token)
+        self.assertIsNone(other.jwt_token)
         async_other = option.new_jm_async_client(cookies={'AVS': 'other'})
         try:
             self.assertIsNone(async_other._user_id)
-            self.assertIsNone(async_other._jwt_token)
+            self.assertIsNone(async_other.jwt_token)
         finally:
             asyncio.run(async_other.close())
 
@@ -381,19 +387,20 @@ class Test_Jm_User_Extra(unittest.TestCase):
         proxy = option.build_jm_client()
         self.addCleanup(proxy.executors.shutdown)
         cached = proxy.client
-        proxy['cookies'] = {'AVS': 'other'}
-        self.assertIsNone(cached._jwt_token)
-
+        # 直接写 client['cookies'] 只更新传输层 Cookie，不耦合篡改 jwt_token
+        cached['cookies'] = {'AVS': 'other'}
+        self.assertEqual(cached.jwt_token, 'api-token')
+        # 通过 option 更新 Cookie/身份时会经 sync_client_auth 透传到代理内层客户端
         option.update_cookies({'lang': 'zh'})
-        self.assertEqual(cached._jwt_token, 'api-token')
+        self.assertEqual(cached.jwt_token, 'api-token')
         option.update_cookies({'AVS': 'other'})
         self.assertIsNone(cached._user_id)
-        self.assertIsNone(cached._jwt_token)
+        self.assertIsNone(cached.jwt_token)
         self.assertEqual(cached['cookies']['lang'], 'zh')
         # 老配置只提供 cookies 和 user_id 也能复用。
         option.update_auth({'AVS': 'legacy'}, user_id='7002')
         self.assertTrue(option._is_auth_logged_in(is_api=True))
-        self.assertIsNone(cached._jwt_token)
+        self.assertIsNone(cached.jwt_token)
 
     def test_format_retry_kwargs_masks_session_headers_sync_and_async(self):
         bearer = 'Bearer example.jwt.signature'

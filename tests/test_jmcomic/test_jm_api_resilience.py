@@ -82,7 +82,7 @@ class TestApiResilience(unittest.TestCase):
             client._domain_fail_lock = threading.Lock()
             client._domain_fail_count = {}
             client._image_domain_fail_count = {}
-            client._jwt_token = None
+            client.jwt_token = None
 
             client.setting()
             self.assertEqual('2.1.14', JmMagicConstants.APP_VERSION)
@@ -123,7 +123,7 @@ class TestApiResilience(unittest.TestCase):
                     )
 
             client = object.__new__(AsyncJmApiClient)
-            client._jwt_token = None
+            client.jwt_token = None
             client._session = FakeSession()
             client._domain_list = ['good.example']
             client._retry_times = 1
@@ -183,7 +183,7 @@ class TestApiResilience(unittest.TestCase):
         client._domain_fail_lock = threading.Lock()
         client._domain_fail_count = {}
         client._image_domain_fail_count = {}
-        client._jwt_token = None
+        client.jwt_token = None
 
         photo = client.fetch_detail_entity('438516', JmPhotoDetail)
         self.assertEqual(
@@ -214,7 +214,7 @@ class TestApiResilience(unittest.TestCase):
         client._domain_fail_lock = threading.Lock()
         client._domain_fail_count = {}
         client._image_domain_fail_count = {}
-        client._jwt_token = None
+        client.jwt_token = None
 
         with self.assertRaises(RequestRetryAllFailException):
             client.fetch_detail_entity('438516', JmPhotoDetail)
@@ -244,7 +244,7 @@ class TestApiResilience(unittest.TestCase):
                 )
 
         client = object.__new__(AsyncJmApiClient)
-        client._jwt_token = None
+        client.jwt_token = None
         client._session = FakeSession()
         client._domain_list = ['bad.example', 'good.example']
         client._retry_times = 2
@@ -271,9 +271,9 @@ class TestApiResilience(unittest.TestCase):
         from jmcomic import JmCryptoTool, JmMagicConstants, ResponseUnexpectedException
 
         sync_client = object.__new__(JmApiClient)
-        sync_client._jwt_token = None
+        sync_client.jwt_token = None
         async_client = object.__new__(AsyncJmApiClient)
-        async_client._jwt_token = None
+        async_client.jwt_token = None
         urls = (
             '/chapter_view_template',
             '/chapter_view_template?id=438516&mode=vertical&page=0&app_img_shunt=1&express=off',
