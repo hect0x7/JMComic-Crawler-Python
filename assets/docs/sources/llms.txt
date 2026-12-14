@@ -1,0 +1,52 @@
+# jmcomic
+
+> 禁漫天堂（JMComic）Python 爬虫与同步/异步客户端库，支持本子与章节下载、图片自动解密、搜索与内容发现、账号收藏追更管理、命令行工具与插件扩展。
+
+安装方式：`pip install jmcomic`（如需 PDF、长图、ZIP/7z 加密、进度条、浏览器 Cookie 等插件，安装 `pip install "jmcomic[plugins]"`）。最低要求 Python 3.10+。请以 PyPI 最新版本与下方变更记录为准，避免沿用旧版记忆中的弃用写法。
+
+如果终端用户希望通过自然语言让 AI Agent 直接搜本、下载、管理任务或本地阅读，推荐使用官方生态项目 [jmcomic-ai](https://github.com/hect0x7/jmcomic-ai)（内置 Agent Skills + `jmai` CLI 与 MCP Server）；开发者编写 Python 脚本或服务集成时直接使用本库。
+
+核心现代用法与避坑要点：
+- **登录态配置**：账号密码与 Cookie 统一写在配置文件顶层 `auth` 下，不再推荐旧 `login` 插件与 `client.postman.meta_data.cookies`。
+- **客户端创建**：同步推荐 `option.new_jm_client()`，异步推荐 `async with option.new_jm_async_client() as client:`（`option.build_jm_client()` 仅用于返回缓存单例）。
+- **双端差异**：支持移动端 API（`impl="api"`）与网页端 HTML（`impl="html"`）及各自同步/异步四象限；仅移动端支持的接口（如 `random_recommend`、`get_categories`、`is_album_tracked`、`toggle_album_tracking`、`delete_comment`、`get_favorite_tags`、`update_favorite_tags`、`daily_checkin(date=...)`）在网页端调用会抛出 `NotImplementedError`。
+- **登录失效与续登**：长驻服务捕获 `AuthExpiredException`（`ResponseUnexpectedException` 子类）后，调用 `option.login_with_option_auth(force=True)` 或 `await option.login_with_option_auth_async(force=True)` 刷新会话（移动端自动同步 `cookies`、`user_id`、`jwt_token`）。
+- **非幂等写操作**：收藏夹新建、点赞、移除观看历史、追更切换、评论发表/删除、标签收藏更新、每日签到等默认 `retry_times=0` 不自动重试，避免网络超时重发导致状态反转或重复提交。
+- **单行目录/文件名规则**：目录规则与插件 `filename_rule` 使用统一单段 DSL（如 `Atitle`、`Pindex`、`{Aid}_{Atitle}`），目录层级用 `/` 分隔。
+
+## 快速上手与核心教程
+
+- [项目简介与能力总览](https://raw.githubusercontent.com/hect0x7/JMComic-Crawler-Python/master/README.md): 安装方式、功能清单表格、命令行入口与生态项目说明。
+- [文档首页](https://raw.githubusercontent.com/hect0x7/JMComic-Crawler-Python/master/assets/docs/sources/index.md): 官方文档导航与版本说明。
+- [常用功能与接口示例](https://raw.githubusercontent.com/hect0x7/JMComic-Crawler-Python/master/assets/docs/sources/tutorial/0_common_usage.md): 下载本子/章节、免落盘图片解码、搜索（支持按年月与最旧排序）、每周必看、每周连载、热门标签、最新更新、收藏夹管理、评论、观看历史、追更与每日签到。
+- [异步客户端与异步下载](https://raw.githubusercontent.com/hect0x7/JMComic-Crawler-Python/master/assets/docs/sources/tutorial/14_async_usage.md): `AsyncJmOption`、`new_jm_async_client()`、`AsyncJmDownloader`、异步分页生成器与高并发下载用法。
+- [登录与会话管理指南](https://raw.githubusercontent.com/hect0x7/JMComic-Crawler-Python/master/assets/docs/sources/tutorial/17_login.md): 顶层 `auth` 配置、全局登录、`AuthExpiredException` 续登、切换会话清除旧移动端身份及旧写法迁移。
+- [配置文件（option.yml）语法](https://raw.githubusercontent.com/hect0x7/JMComic-Crawler-Python/master/assets/docs/sources/option_file_syntax.md): 客户端、域名、代理、并发、图片解码、目录规则与插件的完整 YAML 配置项。
+- [命令行工具（jmcomic / jmv）](https://raw.githubusercontent.com/hect0x7/JMComic-Crawler-Python/master/assets/docs/sources/tutorial/2_command_line.md): 命令行直接下载本子/章节及 `jmv` 查询元数据（支持 `--json` 结构化输出）。
+
+## 进阶配置与插件
+
+- [插件系统与内置插件](https://raw.githubusercontent.com/hect0x7/JMComic-Crawler-Python/master/assets/docs/sources/tutorial/6_plugin.md): PDF 转换、ZIP/7z 加密打包、长图拼接、浏览器 Cookie 获取、失败重试与自定义插件开发。
+- [自定义目录与文件命名规则](https://raw.githubusercontent.com/hect0x7/JMComic-Crawler-Python/master/assets/docs/sources/tutorial/9_custom_download_dir_name.md): 单段 DSL 语法、可用本子/章节属性表与常见命名示例。
+- [下载进度条与日志控制](https://raw.githubusercontent.com/hect0x7/JMComic-Crawler-Python/master/assets/docs/sources/tutorial/15_download_progress.md): `download_progress` 插件配置、日志落盘与终端静默选项。
+- [内容过滤与下载筛选](https://raw.githubusercontent.com/hect0x7/JMComic-Crawler-Python/master/assets/docs/sources/tutorial/5_filter.md): 按条件过滤本子或跳过指定章节。
+- [导出清单与扩展特性](https://raw.githubusercontent.com/hect0x7/JMComic-Crawler-Python/master/assets/docs/sources/tutorial/13_export_and_feature.md): 下载清单追踪、导出后处理与扩展特性开关。
+- [域名选择与容错策略](https://raw.githubusercontent.com/hect0x7/JMComic-Crawler-Python/master/assets/docs/sources/tutorial/12_domain_strategy.md): 动态域名拉取、最低失败次数优先与自定义重试策略。
+- [共享执行器与并发隔离](https://raw.githubusercontent.com/hect0x7/JMComic-Crawler-Python/master/assets/docs/sources/tutorial/16_shared_executors.md): 多任务共享线程池/事件循环与取消控制。
+- [收藏夹导出](https://raw.githubusercontent.com/hect0x7/JMComic-Crawler-Python/master/assets/docs/sources/tutorial/10_export_favorites.md): 将账号收藏夹批量导出为 CSV 或 ZIP。
+- [自定义日志](https://raw.githubusercontent.com/hect0x7/JMComic-Crawler-Python/master/assets/docs/sources/tutorial/11_log_custom.md): 接管 `JmModuleConfig.EXECUTOR_LOG` 与开关调试日志。
+- [GitHub Actions 免本地下载](https://raw.githubusercontent.com/hect0x7/JMComic-Crawler-Python/master/assets/docs/sources/tutorial/1_github_actions.md): 使用仓库工作流云端下载并打包。
+
+## API 参考与变更记录
+
+- [Client API 文档](https://jmcomic.readthedocs.io/zh-cn/latest/api/client/): `JmApiClient`、`JmHtmlClient`、`AsyncJmApiClient`、`AsyncJmHtmlClient` 与响应封装类。
+- [Entity API 文档](https://jmcomic.readthedocs.io/zh-cn/latest/api/entity/): `JmAlbumDetail`、`JmPhotoDetail`、`JmImageDetail` 及各类 `JmPageContent` 分页实体。
+- [Option API 文档](https://jmcomic.readthedocs.io/zh-cn/latest/api/option/): `JmOption` 构造、登录同步与客户端工厂方法。
+- [Config & Constants 文档](https://jmcomic.readthedocs.io/zh-cn/latest/api/config/): `JmMagicConstants`（分类/副分类/排序/时间/每周必看/连载常量）与 `JmModuleConfig` 全局开关。
+- [Plugin API 文档](https://jmcomic.readthedocs.io/zh-cn/latest/api/plugin/): `JmOptionPlugin` 基类及全部内置插件签名。
+- [版本变更记录（CHANGELOG）](https://raw.githubusercontent.com/hect0x7/JMComic-Crawler-Python/master/CHANGELOG.md): 各版本新增能力、兼容性变化与修复明细。
+
+## 相关生态
+
+- [jmcomic-ai（官方 AI Skills + CLI + MCP）](https://github.com/hect0x7/jmcomic-ai): 面向 AI Agent 的自然语言搜索、任务调度、后处理与阅读集成。
+- [jm-view-server（本地阅读器）](https://github.com/hect0x7/jm-view-server): 局域网/本机浏览器阅读已下载漫画。

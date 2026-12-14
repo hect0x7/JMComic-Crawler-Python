@@ -51,3 +51,6 @@ jmv = "jmcomic.cli:view_main"
 
 [tool.setuptools.dynamic]
 version = {attr = "jmcomic.__version__"}
+
+[tool.setuptools.package-data]
+jmcomic = ["py.typed"]
