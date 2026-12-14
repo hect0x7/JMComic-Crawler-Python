@@ -58,12 +58,12 @@ https://github.com/user-attachments/assets/92069def-5d5b-468f-b8a7-bc7fbd2887a0
 
 | 模块 | 主要功能 |
 | --- | --- |
-| **下载** | 整本 / 单章 / 批量下载，图片解码还原，格式转换，导出 PDF / ZIP / 一图流 |
-| **发现** | 本子与章节详情、搜索、热门标签、分类排行与榜单、每周必看、连载更新、随机推荐 |
+| **下载** | 整本 / 单章 / 批量下载，图片解码还原，格式转换，[导出 PDF / ZIP / 一图流](./assets/docs/sources/tutorial/13_export_and_feature.md) |
+| **发现** | 本子与章节详情、搜索、热门标签、分类排行与榜单、每周必看、连载更新、随机推荐（[常用示例](./assets/docs/sources/tutorial/0_common_usage.md)） |
 | **评论** | 查看全站与本子评论，发表 / 回复 / 删除评论 |
-| **账号** | [登录](https://jmcomic.readthedocs.io/zh-cn/latest/tutorial/17_login/)、收藏夹管理、点赞、观看历史、追更、标签收藏、用户资料、每日签到与补签 |
-| **插件** | 彩色进度条、导出收藏夹、浏览器 Cookie 自动登录、增量追更、封面下载、Calibre 元数据、邮件通知等 20+ 内置插件 |
-| **使用方式** | 同步 & 异步 API、网页 & 移动端双端、`jmcomic` / `jmv` 命令行、GitHub Actions |
+| **账号** | [登录](./assets/docs/sources/tutorial/17_login.md)、收藏夹管理、点赞、观看历史、追更、标签收藏、用户资料、每日签到与补签 |
+| **插件** | [彩色进度条](./assets/docs/sources/tutorial/15_download_progress.md)、[导出收藏夹](./assets/docs/sources/tutorial/10_export_favorites.md)、浏览器 Cookie 自动登录、增量追更、封面下载、Calibre 元数据、邮件通知等 [20+ 内置插件](./assets/docs/sources/tutorial/6_plugin.md) |
+| **使用方式** | 同步 & [异步 API](./assets/docs/sources/tutorial/14_async_usage.md)、网页 & 移动端双端、[`jmcomic` / `jmv` 命令行](./assets/docs/sources/tutorial/2_command_line.md)、[GitHub Actions](./assets/docs/sources/tutorial/1_github_actions.md) |
 
 ## 安装教程
 
