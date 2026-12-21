@@ -178,6 +178,10 @@ class BaseDownloader(DownloadCallback):
         self.download_failed_photo: List[Tuple[JmPhotoDetail, BaseException]] = []
         # 每次顶层下载对应的聚合清单
         self.manifest_dict: Dict[DetailEntity, DownloadManifest] = {}
+        # 本次下载生成的元数据文件路径追踪：photo -> [filepath, ...]
+        self.metadata_filepath_dict: dict[JmPhotoDetail, list[str]] = {}
+        # 同一次下载内的元数据去重键：(format, normcase(abspath))
+        self._written_metadata_keys: set = set()
         # 当前顶层下载注册的 Feature 列表
         self._feature_list: List = []
 
@@ -320,6 +324,49 @@ class BaseDownloader(DownloadCallback):
 
         return None
 
+    def record_metadata_filepath(self, photo: JmPhotoDetail, filepath: str) -> None:
+        """记录本次下载为指定章节写出的元数据文件路径，供后续打包与清理插件联动。"""
+        norm_path = os.path.abspath(filepath)
+        paths = self.metadata_filepath_dict.setdefault(photo, [])
+        if norm_path not in paths:
+            paths.append(norm_path)
+
+    def has_written_metadata(self, photo_id: str, fmt: str, filepath: str) -> bool:
+        key = (str(photo_id), str(fmt).lower(), os.path.normcase(os.path.abspath(filepath)))
+        return key in self._written_metadata_keys
+
+    def mark_written_metadata(self, photo_id: str, fmt: str, filepath: str) -> None:
+        key = (str(photo_id), str(fmt).lower(), os.path.normcase(os.path.abspath(filepath)))
+        self._written_metadata_keys.add(key)
+
+    def get_metadata_filepaths(
+        self,
+        album: JmAlbumDetail | None = None,
+        photo: JmPhotoDetail | None = None,
+    ) -> list[str]:
+        """收集本次下载已生成的元数据文件路径（按去重顺序返回）。"""
+        collected: list[str] = []
+        seen = set()
+
+        def _add(paths):
+            for p in paths:
+                norm = os.path.normcase(os.path.abspath(p))
+                if norm not in seen:
+                    seen.add(norm)
+                    collected.append(p)
+
+        if photo is not None:
+            _add(self.metadata_filepath_dict.get(photo, ()))
+        elif album is not None:
+            photo_dict = self.download_success_dict.get(album, {})
+            for p in sorted(photo_dict.keys(), key=lambda item: item.index):
+                _add(self.metadata_filepath_dict.get(p, ()))
+            for p, paths in self.metadata_filepath_dict.items():
+                if p.from_album == album:
+                    _add(paths)
+
+        return collected
+
     def record_export_filepath(self, detail: DetailEntity, filepath: str) -> None:
         manifest_detail = self.resolve_manifest_detail(detail)
         if manifest_detail is None:
@@ -404,7 +451,12 @@ class BaseDownloader(DownloadCallback):
             return
 
         download_type = self._require_feature_context()
-        for feature in self._feature_list:
+        # 确保 metadata 类 Feature 先于打包/转换类 Feature 执行，不依赖用户传参顺序
+        ordered_features = sorted(
+            self._feature_list,
+            key=lambda f: 0 if getattr(f, 'plugin_key', None) == 'metadata' else 1,
+        )
+        for feature in ordered_features:
             self.raise_if_cancelled()
             if feature.should_invoke(when):
                 try:

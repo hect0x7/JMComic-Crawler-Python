@@ -92,9 +92,26 @@ client:
 # 下载配置
 download:
   cache: true # 如果要下载的文件在磁盘上已存在，不用再下一遍了吧？默认为true
+  # metadata: 下载时顺带在章节目录生成漫画元数据（书名/作者/标签/章节等），方便看本工具识别，默认 null 不开启。
+  #   - true: 给 jm-view-server (jms) 本地看本使用（生成 .meta_jm.yaml）
+  #   - 列表写法: 可同时面向多个软件，可选 jms / comicinfo(Komga、Kavita等) / calibre
+  #     例如: metadata: [jms, comicinfo, calibre]
+  #   - 若需切换 json 格式或配置 calibre 封面/字段等进阶项，见下方 plugins 中的 metadata 插件
+  metadata: null
+  # cover: 下载本子时顺带保存封面 cover.jpg，默认 null 不开启。
+  #   - true: 按详情页原尺寸保存封面
+  #   - '_3x4': 下载搜索页 3x4 封面（也可按需指定尺寸后缀）
+  #   - 若需自定义封面存放路径或文件名，见下方 plugins 中的 download_cover 插件
+  cover: null
+  # progress: 开启终端下载进度条（需先安装 pip install rich），默认 null 不开启。
+  #   - true: 使用默认日志与进度条配置
+  #   - 也可写成字典自定义日志行为，例如 { enable_log_file: false, terminal_log_lines: 6 }
+  progress: null
   image:
     decode: true # JM的原图是混淆过的，要不要还原？默认为true
     suffix: .jpg # 把图片都转为.jpg格式，默认为null，表示不转换。
+    # allowed_suffix: 只下载指定原始后缀的图片，默认为 null（全部下载）。例如只想下动图时设为 ['.gif']
+    allowed_suffix: null
   threading:
     # image: 同时下载的图片数，默认是20张图
     # 数值大，下得快，配置要求高，对禁漫压力大
@@ -130,11 +147,15 @@ dir_rule:
   #   - zh-cn：将中文文本规范为简体
   #   - zh-tw：将中文文本规范为繁体
   # 该功能依赖可选库 `zhconv`（非必需），若未安装或转换失败，程序会回退到原字符串并继续工作，不会影响下载流程。
+  #
+  # replace: 可选。对解析出的文件夹名进行文本替换，格式为 { 原文: 替换后文本 }，默认 null。
   # 示例：
   # dir_rule:
   #   base_dir: D:/a/b/c/
   #   rule: Bd / Ptitle
   #   normalize_zh: zh-cn
+  #   replace:
+  #     kyockcho: きょくちょ
 ```
 
 ## 3. option插件配置项
@@ -161,13 +182,6 @@ plugins:
   dependencies_strategy: failed-fast
 
   after_init:
-    - plugin: download_progress
-      kwargs:
-        log_file: ./jmcomic-download.log # 完整日志文件，默认值为 jmcomic-download.log
-        log_dir: null # 选填，日志文件保存目录；配置后相对路径的 log_file 会写到该目录下，默认使用当前工作目录
-        enable_log_file: true # 选填，是否将完整日志写入文件，设为 false 则不创建日志文件，默认值为 true
-        terminal_log_lines: 6 # 终端上方保留的最近日志行数，默认值为 6
-
     - plugin: usage_log # 实时打印硬件占用率的插件
       # log: false # 选填。所有的插件都可以配置 `log: false` 以关闭该插件执行时产生的日志输出，默认是 true
       kwargs:
@@ -178,17 +192,6 @@ plugins:
       kwargs:
         145504: 290266 # 下载本子145504的章节290266以后的新章
 
-    - plugin: image_suffix_filter # 图片后缀过滤器插件，可以控制只下载哪些后缀的图片
-      kwargs:
-        allowed_orig_suffix: # 后缀列表，表示只想下载以.gif结尾的图片
-          - .gif
-    - plugin: replace_path_string # 字符串替换插件，直接对下载文件夹的路径进行文本替换
-      kwargs:
-        replace: 
-          # {左边写你要替换的原文}: {右边写替换成什么文本}
-          aaa: bbb
-          kyockcho: きょくちょ
-          
     - plugin: client_proxy # 客户端实现类代理插件，不建议非开发人员使用
       kwargs:
         proxy_client_key: photo_concurrent_fetcher_proxy # 代理类的client_key
@@ -325,6 +328,15 @@ plugins:
         at_least_image_count: 3 # 至少要有多少张图，才下载此章节
 
   after_photo:
+    # 生成漫画元数据插件（进阶用法；常规使用直接在上方 download.metadata 开启即可）
+    - plugin: metadata
+      kwargs:
+        targets: [jms, comicinfo] # 目标软件列表，可选 jms / comicinfo / calibre，默认 jms
+        jms_format: yaml # jms 元数据文件格式：yaml（默认，.meta_jm.yaml）或 json（.meta_jm.json）
+        calibre_include_cover: false # 仅当 targets 包含 calibre 时生效
+        calibre_fields: # 仅当 targets 包含 calibre 时生效
+          language: zh
+
     # 把章节的所有图片合并为一个pdf的插件
     # 使用前需要安装依赖库: [pip install img2pdf]
     # 配在 after_photo 为按章合并（可用 Pxxx/Axxx），配在 after_album 为整本合并（只能用 Axxx）

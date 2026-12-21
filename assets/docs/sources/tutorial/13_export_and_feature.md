@@ -7,14 +7,16 @@
 - 导出为 **PDF**：方便在电子阅读器上查看
 - 导出为 **ZIP**：方便传输和存档
 - 合并为 **长图**：方便一张图看完整个章节
+- 导出 **元数据**：在章节目录生成书名/作者/标签/章节信息，方便 `jm-view-server` 或第三方阅读器识别
 
-jmcomic 内置了三个开箱即用的导出 Feature，对应这三种需求：
+jmcomic 内置了四个开箱即用的导出 Feature，对应这些需求：
 
 | Feature | 效果 |
 |---------|------|
 | `Feature.export_pdf` | 下载完自动导出为 PDF |
 | `Feature.export_zip` | 下载完自动打包为 ZIP |
 | `Feature.export_long_img` | 下载完自动拼接为长图 PNG |
+| `Feature.export_metadata` | 在章节目录生成漫画元数据文件（默认 `.meta_jm.yaml`） |
 
 
 > [!NOTE]
@@ -91,10 +93,11 @@ download_album('123', option, extra=Feature.export_pdf(
 > - `download_album` （下载整本）时，由于是按本子合并的，程序没有具体的“当前章节”，此时 **只能用 `Axxx`，不能用 `Pxxx`**，否则会报错。
 
 ```python
-# 示例 2：全都要——ZIP 存盘 + 长图阅读
+# 示例 2：全都要——ZIP 存盘 + 长图阅读 + 元数据
 combo = (
     Feature.export_zip(zip_dir='D:/zips')
     + Feature.export_long_img(img_dir='D:/long_imgs')
+    + Feature.export_metadata(targets=['jms', 'comicinfo'])
 )
 download_album('123', option, extra=combo)
 ```
@@ -122,10 +125,10 @@ download_photo('456', option, extra=Feature.export_pdf)
 
 内置的导出 Feature 会根据调用的 API **自动适配**参数：
 
-| 调用方式            | Feature.export_pdf | Feature.export_zip | Feature.export_long_img |
-|-----------------|-------------------|-------------------|----------------------|
-| `download_album` | 整本合并为 1 个 PDF<br>`[JM本子号]本子标题.pdf` | 整本打包为 1 个 ZIP<br>`[JM本子号]本子标题.zip` | 所有章节合并为 1 张长图<br>`[JM本子号]本子标题.png` |
-| `download_photo` | 该章节导出为 PDF<br>`[JM章节号]章节标题.pdf` | 该章节打包为 ZIP<br>`[JM章节号]章节标题.zip` | 该章节拼接为长图<br>`[JM章节号]章节标题.png` |
+| 调用方式            | Feature.export_pdf | Feature.export_zip | Feature.export_long_img | Feature.export_metadata |
+|-----------------|-------------------|-------------------|----------------------|-------------------------|
+| `download_album` | 整本合并为 1 个 PDF<br>`[JM本子号]本子标题.pdf` | 整本打包为 1 个 ZIP<br>`[JM本子号]本子标题.zip` | 所有章节合并为 1 张长图<br>`[JM本子号]本子标题.png` | 为下载涉及的章节目录生成元数据（同目录多话自动合并 `photos`），且优先于其他导出 Feature 执行 |
+| `download_photo` | 该章节导出为 PDF<br>`[JM章节号]章节标题.pdf` | 该章节打包为 ZIP<br>`[JM章节号]章节标题.zip` | 该章节拼接为长图<br>`[JM章节号]章节标题.png` | 在当前章节目录生成元数据（默认 `.meta_jm.yaml`） |
 
 当你显式传入参数时（如 `filename_rule='[JM{Pid}]{Ptitle}'`），**你的配置优先**，不会被自适应覆盖。
 

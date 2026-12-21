@@ -60,16 +60,18 @@ class CacheRegistry:
 class DirRule:
     RULE_BASE_DIR = 'Bd'
 
-    def __init__(self, rule: str, base_dir=None, normalize_zh=None):
+    def __init__(self, rule: str, base_dir=None, normalize_zh=None, replace: dict[str, str] | None = None):
         """
         :param rule: DSL rule
         :param base_dir: base directory
         :param normalize_zh: 'zh-cn'|'zh-tw'| or None. 控制是否以及如何进行繁简体归一化，默认 None
+        :param replace: dict[str, str] | None. 目录名文本替换映射，如 {'旧词': '新词'}
         """
         base_dir = JmcomicText.parse_to_abspath(base_dir)
         self.base_dir = base_dir
         self.rule_dsl = rule
         self.normalize_zh = normalize_zh
+        self.replace: dict[str, str] | None = dict(replace) if replace else None
         self.parser_list: List[Tuple[str, Callable]] = self.get_rule_parser_list(rule)
 
     def decide_image_save_dir(self,
@@ -97,6 +99,23 @@ class DirRule:
 
         return False
 
+    def has_album_unique_segment(self) -> bool:
+        """判断在进入章节层之前，是否存在能唯一区分不同本子的目录层（如 Aid / Atitle / Aname）。"""
+        unique_keys = ('Aid', 'Atitle', 'Aname', 'Aalbum_id')
+        from string import Formatter
+        for rule, parser in self.parser_list:
+            if parser == self.parse_bd_rule:
+                continue
+            if self._is_photo_rule_segment(rule, parser):
+                break
+            if parser == self.parse_detail_rule and rule in unique_keys:
+                return True
+            if parser == self.parse_f_string_rule and any(
+                field_name in unique_keys for _, field_name, _, _ in Formatter().parse(rule)
+            ):
+                return True
+        return False
+
     def apply_rule_to_path(self, album, photo, only_album_rules=False) -> str:
         path_ls = []
         for rule, parser in self.parser_list:
@@ -110,8 +129,11 @@ class DirRule:
                 jm_log('dir_rule', f'路径规则"{rule}"的解析出错: {e}, album={album}, photo={photo}', e)
                 raise e
             if parser != self.parse_bd_rule:
-                # 根据配置 normalize_zh 进行繁简体统一
+                # 根据配置 normalize_zh 进行繁简体统一，再应用文本替换
                 conv_path = JmcomicText.to_zh(str(path), self.normalize_zh)
+                if self.replace:
+                    for old_str, new_str in self.replace.items():
+                        conv_path = conv_path.replace(old_str, new_str)
                 path = fix_windir_name(conv_path).strip()
 
             path_ls.append(path)
@@ -227,11 +249,59 @@ class JmOption:
         # 需要主线程等待完成的插件
         self.need_wait_plugins = []
 
+        # 将旧版内联规则插件（replace_path_string / image_suffix_filter）反向吸收到常规配置并丢弃旧插件项
+        self._absorb_legacy_inline_plugins()
+
         # 依赖策略预检/处理
         self.check_plugins_dependencies()
 
         if call_after_init_plugin:
             self.call_all_plugin('after_init', safe=True)
+
+    def _absorb_legacy_inline_plugins(self):
+        """
+        兼容旧版 after_init 规则插件配置：
+        - replace_path_string -> 写入 dir_rule.replace 并从 plugins.after_init 移除
+        - image_suffix_filter -> 写入 download.image.allowed_suffix 并从 plugins.after_init 移除
+        显式新配置优先于旧插件配置。
+        """
+        raw_after_init = self.plugins.src_dict.get('after_init')
+        if not isinstance(raw_after_init, list):
+            return
+
+        remaining = []
+        absorbed = False
+        for pinfo in raw_after_init:
+            if not isinstance(pinfo, dict):
+                remaining.append(pinfo)
+                continue
+
+            key = pinfo.get('plugin')
+            kwargs = pinfo.get('kwargs') or {}
+            if key == 'replace_path_string' and isinstance(kwargs, dict):
+                rep = kwargs.get('replace')
+                if isinstance(rep, dict) and rep:
+                    merged = dict(rep)
+                    if self.dir_rule.replace:
+                        merged.update(self.dir_rule.replace)
+                    self.dir_rule.replace = merged
+                absorbed = True
+                continue
+
+            if key == 'image_suffix_filter' and isinstance(kwargs, dict):
+                allowed = kwargs.get('allowed_orig_suffix')
+                if allowed is not None and self.download.image.get('allowed_suffix', None) is None:
+                    self.download.image['allowed_suffix'] = list(allowed)
+                absorbed = True
+                continue
+
+            remaining.append(pinfo)
+
+        if absorbed:
+            if remaining:
+                self.plugins.src_dict['after_init'] = remaining
+            else:
+                self.plugins.src_dict.pop('after_init', None)
 
     def resolve_auth_env(self):
         """
@@ -272,6 +342,7 @@ class JmOption:
                 'rule': self.dir_rule.rule_dsl,
                 'base_dir': self.dir_rule.base_dir,
                 'normalize_zh': self.dir_rule.normalize_zh,
+                'replace': deepcopy(self.dir_rule.replace),
             },
             download=deepcopy(self.download.src_dict),
             client=deepcopy(self.client.src_dict),
@@ -343,7 +414,16 @@ class JmOption:
         suffix = self.decide_image_suffix(image) if consider_custom_suffix else image.img_file_suffix
         return os.path.join(save_dir, fix_windir_name(self.decide_image_filename(image)) + suffix)
 
-    def decide_download_cache(self, _image: JmImageDetail) -> bool:
+    def decide_download_cache(self, image: JmImageDetail) -> bool:
+        allowed = self.download.image.get('allowed_suffix', None)
+        if allowed:
+            allowed_suffix_set = {fix_suffix(suffix) for suffix in allowed}
+            if image.img_file_suffix not in allowed_suffix_set:
+                jm_log(
+                    'image.skip',
+                    f"跳过下载图片: {image.tag}，因为其后缀'{image.img_file_suffix}'不在允许的后缀集合{allowed_suffix_set}内",
+                )
+                image.skip = True
         return self.download.cache
 
     def decide_download_image_decode(self, image: JmImageDetail) -> bool:
@@ -491,6 +571,7 @@ class JmOption:
                 'rule': self.dir_rule.rule_dsl,
                 'base_dir': self.dir_rule.base_dir,
                 'normalize_zh': self.dir_rule.normalize_zh,
+                'replace': self.dir_rule.replace,
             },
             'download': self.download.src_dict,
             'client': self.client.src_dict,
@@ -897,6 +978,94 @@ class JmOption:
 
     # 下面的方法为调用插件提供支持
 
+    IMPLICIT_PLUGIN_GROUPS = ('after_init', 'before_album', 'before_photo', 'after_photo', 'after_album')
+
+    def get_implicit_plugins(self, group: str) -> list[dict]:
+        """
+        根据 option 核心开关动态派生的内置插件列表（不污染 self.plugins.src_dict）。
+        - after_init: download.progress -> download_progress
+        - after_photo: download.metadata -> metadata（前置，确保在 zip/pdf 等打包插件之前落盘）
+        - after_album: download.cover -> download_cover
+        """
+        if group == 'after_init':
+            raw_progress = self.download.get('progress', None)
+            if not raw_progress:
+                return []
+            # 用户已显式配置 download_progress 时不重复派生
+            explicit_init = self.plugins.src_dict.get('after_init')
+            if isinstance(explicit_init, list) and any(
+                isinstance(item, dict) and item.get('plugin') == 'download_progress'
+                for item in explicit_init
+            ):
+                return []
+            if raw_progress is True:
+                return [{'plugin': 'download_progress', 'kwargs': {}}]
+            if isinstance(raw_progress, dict):
+                return [{'plugin': 'download_progress', 'kwargs': dict(raw_progress)}]
+            raise ValueError(f'download.progress 配置类型无效，预期 bool 或 dict，实际为 {type(raw_progress).__name__}')
+
+        if group == 'after_photo':
+            raw_metadata = self.download.get('metadata', None)
+            if not raw_metadata:
+                return []
+
+            from .jm_metadata import normalize_metadata_targets
+            targets = normalize_metadata_targets(raw_metadata)
+            if not targets:
+                return []
+
+            # 若用户已在 plugins 中显式配置了某些 metadata 目标（如自定义 calibre_* 或 jms_format=json），
+            # 交由显式插件负责对应目标，隐式插件仅补齐剩余目标。
+            # 注意：仅当本次确为整本下载（download_type == 'album'）时才扣除 after_album 显式配置，
+            # 避免单话 download_photo 不触发 after_album 导致元数据漏写。
+            from .jm_task_context import JTC
+            groups_to_check = ('after_photo', 'after_album') if JTC.get_context().get('download_type') == 'album' else ('after_photo',)
+            explicit_targets = set()
+            for g in groups_to_check:
+                explicit_list = self.plugins.src_dict.get(g)
+                if not isinstance(explicit_list, list):
+                    continue
+                for item in explicit_list:
+                    if isinstance(item, dict) and item.get('plugin') == 'metadata':
+                        kw = item.get('kwargs') or {}
+                        raw_t = kw.get('targets', 'jms') if isinstance(kw, dict) else 'jms'
+                        explicit_targets.update(normalize_metadata_targets(raw_t))
+
+            remaining_targets = [t for t in targets if t not in explicit_targets]
+            if not remaining_targets:
+                return []
+
+            return [{
+                'plugin': 'metadata',
+                'kwargs': {'targets': remaining_targets},
+            }]
+
+        if group == 'after_album':
+            raw_cover = self.download.get('cover', None)
+            if not raw_cover:
+                return []
+            if raw_cover is True:
+                return [{'plugin': 'download_cover', 'kwargs': {'size': ''}}]
+            if isinstance(raw_cover, str):
+                size = raw_cover.strip()
+                return [{'plugin': 'download_cover', 'kwargs': {'size': size}}]
+            if isinstance(raw_cover, dict):
+                return [{'plugin': 'download_cover', 'kwargs': dict(raw_cover)}]
+            raise ValueError(f'download.cover 配置类型无效，预期 bool / str / dict，实际为 {type(raw_cover).__name__}')
+
+        return []
+
+    def get_effective_plugins(self, group: str) -> list[dict]:
+        """
+        返回指定生命周期阶段实际执行的插件列表：
+        隐式派生插件排在用户显式配置的插件之前，不修改 self.plugins 原值。
+        """
+        implicit = self.get_implicit_plugins(group)
+        explicit = self.plugins.get(group, None)
+        if not explicit:
+            return implicit
+        return implicit + list(explicit)
+
     def check_plugins_dependencies(self) -> None:
         """
         根据 plugins.dependencies_strategy 策略校验或安装已启用插件所需的依赖库。
@@ -914,10 +1083,17 @@ class JmOption:
         strategy = self.plugins.dependencies_strategy
         plugin_registry = JmModuleConfig.REGISTRY_PLUGIN
 
-        for group, plist in self.plugins.src_dict.items():
-            if not isinstance(plist, list):
+        groups = list(self.plugins.src_dict.keys())
+        for g in self.IMPLICIT_PLUGIN_GROUPS:
+            if g not in groups:
+                groups.append(g)
+
+        for group in groups:
+            raw_explicit = self.plugins.src_dict.get(group)
+            if raw_explicit is not None and not isinstance(raw_explicit, list):
                 continue
 
+            plist = self.get_effective_plugins(group)
             for pinfo in plist:
                 if not isinstance(pinfo, dict):
                     continue
@@ -929,8 +1105,8 @@ class JmOption:
                 pclass.check_plugin_dependency(pinfo.get('kwargs') or {}, strategy=strategy)
 
     def call_all_plugin(self, group: str, safe=None, **extra):
-        plugin_list: List[dict] = self.plugins.get(group, [])
-        if plugin_list is None or len(plugin_list) == 0:
+        plugin_list: List[dict] = self.get_effective_plugins(group)
+        if len(plugin_list) == 0:
             return
 
         # 保证 jm_plugin.py 被加载
@@ -990,8 +1166,8 @@ class JmOption:
             self.handle_plugin_unexpected_error(e, pinfo, kwargs, plugin, pclass)
 
     async def call_all_plugin_async(self, group: str, safe=None, **extra):
-        plugin_list: List[dict] = self.plugins.get(group, [])
-        if plugin_list is None or len(plugin_list) == 0:
+        plugin_list: List[dict] = self.get_effective_plugins(group)
+        if len(plugin_list) == 0:
             return
 
         import asyncio

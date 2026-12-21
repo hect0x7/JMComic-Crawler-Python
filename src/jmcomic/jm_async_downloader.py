@@ -269,14 +269,26 @@ class JmAsyncDownloader(BaseDownloader):
     # ======================================================================
 
     async def _dispatch_plugin(self, group: str, **kwargs):
-        if not self.option.plugins.get(group):
+        if not self.option.get_effective_plugins(group):
             return
         await self.option.call_all_plugin_async(group, **kwargs)
 
     async def _dispatch_feature(self, when: str, **kwargs):
         if len(self._feature_list) == 0:
             return
-        await asyncio.to_thread(self._invoke_features_for, when, **kwargs)
+        from .jm_feature import PluginFeature
+        # 保持与 sync 一致的执行顺序：元数据导出 Feature 优先于其他导出 Feature
+        ordered = sorted(
+            self._feature_list,
+            key=lambda feat: 0 if getattr(feat, 'plugin_key', None) == 'metadata' else 1,
+        )
+        for feature in ordered:
+            if not feature.should_invoke(when):
+                continue
+            if isinstance(feature, PluginFeature):
+                await feature.async_invoke(self.option, when, **kwargs)
+            else:
+                await asyncio.to_thread(feature.invoke, self.option, when, **kwargs)
 
     async def before_album(self, album: JmAlbumDetail):
         self.raise_if_cancelled()
