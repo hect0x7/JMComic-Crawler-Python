@@ -92,6 +92,7 @@ client:
 # 下载配置
 download:
   cache: true # 如果要下载的文件在磁盘上已存在，不用再下一遍了吧？默认为true
+  # 以下 metadata / cover / progress 为常用快捷开关；若下方 plugins 中已手动配置了对应插件，则以 plugins 中的配置为准，不会重复生效。
   # metadata: 下载时顺带在章节目录生成漫画元数据（书名/作者/标签/章节等），方便看本工具识别，默认 null 不开启。
   #   - true: 给 jm-view-server (jms) 本地看本使用（生成 .meta_jm.yaml）
   #   - 列表写法: 可同时面向多个软件，可选 jms / comicinfo(Komga、Kavita等) / calibre

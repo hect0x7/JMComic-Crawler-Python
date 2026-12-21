@@ -987,10 +987,19 @@ class JmOption:
 
     def get_implicit_plugins(self, group: str) -> list[dict]:
         """
-        根据 option 核心开关动态派生的内置插件列表（不污染 self.plugins.src_dict）。
+        根据 option 核心开关动态派生的内置插件列表。
+
+        当前映射关系：
         - after_init: download.progress -> download_progress
         - after_photo: download.metadata -> metadata（前置，确保在 zip/pdf 等打包插件之前落盘）
         - after_album: download.cover -> download_cover
+
+        隐式插件约束规范：
+        1. 不污染配置原值：仅在运行期按需派生，不回写 self.plugins.src_dict，保持 to_file() 原值纯净。
+        2. 显式配置优先：同阶段已显式配置同名插件（或同目标）时，隐式派生让路，避免重复执行。
+        3. 执行顺序固定前置：经由 get_effective_plugins() 拼装，统一排在同阶段显式插件之前。
+        4. 单一固定生命周期：每个快捷开关只绑定单一固定生命周期；自定义时机或高级参数改用显式 plugins 配置。
+        5. 依赖检查统一收口：所有隐式派生阶段均注册在 IMPLICIT_PLUGIN_GROUPS 中，与显式插件走同一套 check_plugins_dependencies()。
         """
         if group == 'after_init':
             raw_progress = self.download.get('progress', None)
@@ -1048,6 +1057,13 @@ class JmOption:
         if group == 'after_album':
             raw_cover = self.download.get('cover', None)
             if not raw_cover:
+                return []
+            # 用户已显式配置 download_cover 时不重复派生
+            explicit_album = self.plugins.src_dict.get('after_album')
+            if isinstance(explicit_album, list) and any(
+                isinstance(item, dict) and item.get('plugin') == 'download_cover'
+                for item in explicit_album
+            ):
                 return []
             if raw_cover is True:
                 return [{'plugin': 'download_cover', 'kwargs': {'size': ''}}]

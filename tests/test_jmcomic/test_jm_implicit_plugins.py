@@ -164,6 +164,52 @@ class TestJmImplicitPluginsAndInlineRules(unittest.TestCase):
                 os.path.normcase(os.path.join(opt_flat.decide_image_save_dir(photo, ensure_exists=False), 'cover.jpg')),
             )
 
+    def test_explicit_download_cover_wins_over_implicit_shortcut(self):
+        album, photo = _make_album_and_photo()
+        recorded = []
+
+        class FakeClient:
+            def download_album_cover(self, aid, save_path, size):
+                recorded.append((aid, save_path, size))
+
+        downloader = SimpleNamespace(client=FakeClient())
+
+        with tempfile.TemporaryDirectory() as tmp:
+            explicit_cfg = {
+                'plugin': 'download_cover',
+                'kwargs': {
+                    'size': '_3x4',
+                    'dir_rule': {
+                        'base_dir': tmp,
+                        'rule': 'Bd / {Aid}_explicit.jpg',
+                    },
+                },
+            }
+            for shortcut_val in (True, '_3x4'):
+                recorded.clear()
+                opt = JmOption.construct({
+                    'dir_rule': {'rule': 'Bd / Atitle / Ptitle', 'base_dir': tmp},
+                    'download': {'cover': shortcut_val},
+                    'plugins': {
+                        'after_album': [explicit_cfg],
+                    },
+                })
+                self.assertEqual(opt.get_implicit_plugins('after_album'), [])
+                effective = opt.get_effective_plugins('after_album')
+                self.assertEqual(len(effective), 1)
+                self.assertEqual(effective[0]['plugin'], 'download_cover')
+                self.assertEqual(effective[0]['kwargs']['size'], '_3x4')
+                self.assertEqual(effective[0]['kwargs']['dir_rule']['rule'], 'Bd / {Aid}_explicit.jpg')
+
+                opt.call_all_plugin('after_album', album=album, photo=photo, downloader=downloader)
+                self.assertEqual(len(recorded), 1)
+                self.assertEqual(recorded[0][0], '123456')
+                self.assertEqual(recorded[0][2], '_3x4')
+                self.assertEqual(
+                    os.path.normcase(recorded[0][1]),
+                    os.path.normcase(os.path.join(tmp, '123456_explicit.jpg')),
+                )
+
     def test_download_progress_implicit_plugin_and_no_reapply_on_copy(self):
         invoked = []
 
