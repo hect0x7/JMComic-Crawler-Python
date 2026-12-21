@@ -180,8 +180,6 @@ class BaseDownloader(DownloadCallback):
         self.manifest_dict: Dict[DetailEntity, DownloadManifest] = {}
         # 本次下载生成的元数据文件路径追踪：photo -> [filepath, ...]
         self.metadata_filepath_dict: dict[JmPhotoDetail, list[str]] = {}
-        # 同一次下载内的元数据去重键：(format, normcase(abspath))
-        self._written_metadata_keys: set = set()
         # 当前顶层下载注册的 Feature 列表
         self._feature_list: List = []
 
@@ -331,14 +329,6 @@ class BaseDownloader(DownloadCallback):
         if norm_path not in paths:
             paths.append(norm_path)
 
-    def has_written_metadata(self, photo_id: str, fmt: str, filepath: str) -> bool:
-        key = (str(photo_id), str(fmt).lower(), os.path.normcase(os.path.abspath(filepath)))
-        return key in self._written_metadata_keys and os.path.isfile(filepath)
-
-    def mark_written_metadata(self, photo_id: str, fmt: str, filepath: str) -> None:
-        key = (str(photo_id), str(fmt).lower(), os.path.normcase(os.path.abspath(filepath)))
-        self._written_metadata_keys.add(key)
-
     def get_metadata_filepaths(
         self,
         album: JmAlbumDetail | None = None,
@@ -454,7 +444,7 @@ class BaseDownloader(DownloadCallback):
         # 确保 metadata 类 Feature 先于打包/转换类 Feature 执行，不依赖用户传参顺序
         ordered_features = sorted(
             self._feature_list,
-            key=lambda f: 0 if getattr(f, 'plugin_key', None) == 'metadata' else 1,
+            key=lambda f: 0 if f.plugin_key == 'metadata' else 1,
         )
         for feature in ordered_features:
             self.raise_if_cancelled()

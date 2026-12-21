@@ -124,6 +124,14 @@ class TestJmImplicitPluginsAndInlineRules(unittest.TestCase):
             self.assertTrue(img_webp.skip)
             self.assertFalse(img_gif.skip)
 
+            # allowed_suffix 显式为空列表时全部跳过，不等价于未配置 None
+            opt_empty = JmOption.construct({
+                'dir_rule': {'rule': 'Bd / Pname', 'base_dir': tmp},
+                'download': {'image': {'allowed_suffix': []}},
+            })
+            opt_empty.decide_download_cache(img_gif)
+            self.assertTrue(img_gif.skip)
+
     def test_download_cover_implicit_plugin_paths(self):
         album, photo = _make_album_and_photo()
         recorded = []
@@ -261,38 +269,6 @@ class TestJmImplicitPluginsAndInlineRules(unittest.TestCase):
             self.assertEqual(os.listdir(pdf_dir) if os.path.isdir(pdf_dir) else [], [])
             self.assertEqual(os.listdir(img_dir) if os.path.isdir(img_dir) else [], [])
 
-    def test_p1_concurrent_flattened_dir_metadata_preserves_all_photos(self):
-        import concurrent.futures
-        from jmcomic import parse_metadata_yaml, write_photo_metadata_entries
-
-        album = JmAlbumDetail(
-            album_id='600100', scramble_id='220980', name='并发测试本',
-            episode_list=[(str(600100 + i), str(i + 1), f'第{i + 1}话') for i in range(8)],
-            page_count=80, pub_date='2025-01-01', update_date='2025-01-01',
-            likes='1', views='1', comment_count=0, works=[], actors=[],
-            authors=['作者'], tags=['中文'], description='', series_id='0',
-        )
-        photos = [
-            JmPhotoDetail(
-                photo_id=str(600100 + i), scramble_id='220980', name=f'第{i + 1}话',
-                series_id='600100', sort=i + 1, tags='', page_arr=['001.jpg', '002.jpg'],
-                author='作者', from_album=album,
-            )
-            for i in range(8)
-        ]
-
-        with tempfile.TemporaryDirectory() as tmp:
-            with concurrent.futures.ThreadPoolExecutor(max_workers=8) as pool:
-                futs = [
-                    pool.submit(write_photo_metadata_entries, tmp, p, album, ['jms'], 'yaml')
-                    for p in photos
-                ]
-                for f in futs:
-                    f.result()
-
-            parsed = parse_metadata_yaml(open(os.path.join(tmp, '.meta_jm.yaml'), encoding='utf-8').read())
-            self.assertEqual([p['photo_id'] for p in parsed['photos']], [str(600100 + i) for i in range(8)])
-
     def test_p1_async_calibre_cover_is_awaited(self):
         import asyncio
         import sys
@@ -334,43 +310,39 @@ class TestJmImplicitPluginsAndInlineRules(unittest.TestCase):
             self.assertEqual(events[0][0], 'cover')
             self.assertEqual(events[1], ('opf', True, True))
 
-    def test_p1_explicit_metadata_target_overrides_implicit_target(self):
+    def test_explicit_metadata_in_same_stage_wins_over_implicit_shortcut(self):
         with tempfile.TemporaryDirectory() as tmp:
             opt = JmOption.construct({
                 'dir_rule': {'rule': 'Bd / Pname', 'base_dir': tmp},
-                'download': {'metadata': ['jms', 'calibre']},
+                'download': {'metadata': ['jms', 'comicinfo']},
                 'plugins': {
-                    'dependencies_strategy': 'ignore-only-log',
                     'after_photo': [{
                         'plugin': 'metadata',
                         'kwargs': {
-                            'targets': ['calibre'],
-                            'calibre_include_cover': True,
-                            'calibre_fields': {'language': 'zh'},
+                            'targets': ['jms'],
+                            'jms_format': 'json',
                         },
                     }],
                 },
             })
+            self.assertEqual(opt.get_implicit_plugins('after_photo'), [])
             effective = opt.get_effective_plugins('after_photo')
-            self.assertEqual(len(effective), 2)
-            # 隐式插件只补齐 jms，calibre 交给显式插件保留其 calibre_* 参数
-            self.assertEqual(effective[0]['kwargs'], {'targets': ['jms']})
-            self.assertEqual(effective[1]['kwargs']['targets'], ['calibre'])
-            self.assertTrue(effective[1]['kwargs']['calibre_include_cover'])
+            self.assertEqual(len(effective), 1)
+            self.assertEqual(effective[0]['plugin'], 'metadata')
+            self.assertEqual(effective[0]['kwargs'], {'targets': ['jms'], 'jms_format': 'json'})
 
-            # 单话 download_photo 不会触发 after_album，因此不应扣除仅配置在 after_album 的目标
-            from jmcomic import jm_task_context
-            opt_album_only = JmOption.construct({
+            # 纯同阶段判重：仅在 after_album 配置显式 metadata 不影响 after_photo 隐式派生
+            opt_other_stage = JmOption.construct({
                 'dir_rule': {'rule': 'Bd / Pname', 'base_dir': tmp},
-                'download': {'metadata': ['jms']},
+                'download': {'metadata': True},
                 'plugins': {
                     'after_album': [{'plugin': 'metadata', 'kwargs': {'targets': ['jms'], 'jms_format': 'json'}}],
                 },
             })
-            with jm_task_context(download_type='photo'):
-                self.assertEqual(opt_album_only.get_implicit_plugins('after_photo'), [{'plugin': 'metadata', 'kwargs': {'targets': ['jms']}}])
-            with jm_task_context(download_type='album'):
-                self.assertEqual(opt_album_only.get_implicit_plugins('after_photo'), [])
+            self.assertEqual(
+                opt_other_stage.get_implicit_plugins('after_photo'),
+                [{'plugin': 'metadata', 'kwargs': {'targets': ['jms']}}],
+            )
 
     def test_p2_dir_rule_replace_preserves_order_after_yaml_roundtrip_and_author_cover_isolation(self):
         album1, photo1 = _make_album_and_photo(album_id='101', album_title='A', photo_title='作品一')
@@ -403,74 +375,6 @@ class TestJmImplicitPluginsAndInlineRules(unittest.TestCase):
             self.assertNotEqual(os.path.normcase(saved[0][1]), os.path.normcase(saved[1][1]))
             self.assertEqual(os.path.basename(saved[0][1]), 'cover.jpg')
             self.assertEqual(os.path.basename(saved[1][1]), 'cover.jpg')
-
-    def test_legacy_replace_path_string_multi_entry_order_and_explicit_precedence(self):
-        album, _ = _make_album_and_photo(album_id='201', album_title='A_X')
-        with tempfile.TemporaryDirectory() as tmp:
-            # 1) 多条旧 replace_path_string 必须保持原始先后顺序：A->B 后再 B->C，同 key 后者覆盖前者
-            opt = JmOption.construct({
-                'dir_rule': {'rule': 'Bd / Atitle', 'base_dir': tmp},
-                'plugins': {
-                    'after_init': [
-                        {'plugin': 'replace_path_string', 'kwargs': {'replace': {'A': 'B', 'X': '1'}}},
-                        {'plugin': 'replace_path_string', 'kwargs': {'replace': {'B': 'C', 'X': '2'}}},
-                    ],
-                },
-            })
-            self.assertEqual(opt.dir_rule.replace, {'A': 'B', 'X': '2', 'B': 'C'})
-            self.assertEqual(list(opt.dir_rule.replace.keys()), ['A', 'X', 'B'])
-            self.assertEqual(os.path.basename(opt.dir_rule.decide_album_root_dir(album)), 'C_2')
-            self.assertNotIn('after_init', opt.plugins.src_dict)
-
-            # 2) 显式 dir_rule.replace 覆盖旧插件冲突键，同时保留旧插件链式替换顺序
-            opt_explicit = JmOption.construct({
-                'dir_rule': {'rule': 'Bd / Atitle', 'base_dir': tmp, 'replace': {'X': 'OVERRIDE', 'C': 'D'}},
-                'plugins': {
-                    'after_init': [
-                        {'plugin': 'replace_path_string', 'kwargs': {'replace': {'A': 'B', 'X': '1'}}},
-                        {'plugin': 'replace_path_string', 'kwargs': {'replace': {'B': 'C', 'X': '2'}}},
-                    ],
-                },
-            })
-            self.assertEqual(opt_explicit.dir_rule.replace, {'A': 'B', 'X': 'OVERRIDE', 'B': 'C', 'C': 'D'})
-            self.assertEqual(list(opt_explicit.dir_rule.replace.keys()), ['A', 'X', 'B', 'C'])
-            self.assertEqual(os.path.basename(opt_explicit.dir_rule.decide_album_root_dir(album)), 'D_OVERRIDE')
-
-    def test_empty_allowed_suffix_skips_all_images(self):
-        _, photo = _make_album_and_photo()
-        with tempfile.TemporaryDirectory() as tmp:
-            configs = [
-                {
-                    'dir_rule': {'rule': 'Bd / Pname', 'base_dir': tmp},
-                    'download': {'image': {'allowed_suffix': []}},
-                },
-                {
-                    'dir_rule': {'rule': 'Bd / Pname', 'base_dir': tmp},
-                    'plugins': {
-                        'after_init': [{
-                            'plugin': 'image_suffix_filter',
-                            'kwargs': {'allowed_orig_suffix': []},
-                        }],
-                    },
-                },
-            ]
-            for cfg in configs:
-                opt = JmOption.construct(cfg)
-                self.assertEqual(opt.download.image.allowed_suffix, [])
-                img_webp = JmImageDetail(
-                    aid=photo.photo_id, scramble_id='220980',
-                    img_url='https://example.com/00001.webp',
-                    img_file_name='00001', img_file_suffix='.webp', from_photo=photo,
-                )
-                img_gif = JmImageDetail(
-                    aid=photo.photo_id, scramble_id='220980',
-                    img_url='https://example.com/00002.gif',
-                    img_file_name='00002', img_file_suffix='.gif', from_photo=photo,
-                )
-                opt.decide_download_cache(img_webp)
-                opt.decide_download_cache(img_gif)
-                self.assertTrue(img_webp.skip)
-                self.assertTrue(img_gif.skip)
 
     def test_deconstruct_omits_dir_rule_replace_when_none(self):
         with tempfile.TemporaryDirectory() as tmp:

@@ -16,7 +16,7 @@ jmcomic 内置了四个开箱即用的导出 Feature，对应这些需求：
 | `Feature.export_pdf` | 下载完自动导出为 PDF |
 | `Feature.export_zip` | 下载完自动打包为 ZIP |
 | `Feature.export_long_img` | 下载完自动拼接为长图 PNG |
-| `Feature.export_metadata` | 在章节目录生成漫画元数据文件（默认 `.meta_jm.yaml`） |
+| `Feature.export_metadata` | 在章节目录生成漫画元数据文件（默认 `meta_jm.yml`） |
 
 
 > [!NOTE]
@@ -127,8 +127,8 @@ download_photo('456', option, extra=Feature.export_pdf)
 
 | 调用方式            | Feature.export_pdf | Feature.export_zip | Feature.export_long_img | Feature.export_metadata |
 |-----------------|-------------------|-------------------|----------------------|-------------------------|
-| `download_album` | 整本合并为 1 个 PDF<br>`[JM本子号]本子标题.pdf` | 整本打包为 1 个 ZIP<br>`[JM本子号]本子标题.zip` | 所有章节合并为 1 张长图<br>`[JM本子号]本子标题.png` | 为下载涉及的章节目录生成元数据（同目录多话自动合并 `photos`），且优先于其他导出 Feature 执行 |
-| `download_photo` | 该章节导出为 PDF<br>`[JM章节号]章节标题.pdf` | 该章节打包为 ZIP<br>`[JM章节号]章节标题.zip` | 该章节拼接为长图<br>`[JM章节号]章节标题.png` | 在当前章节目录生成元数据（默认 `.meta_jm.yaml`） |
+| `download_album` | 整本合并为 1 个 PDF<br>`[JM本子号]本子标题.pdf` | 整本打包为 1 个 ZIP<br>`[JM本子号]本子标题.zip` | 所有章节合并为 1 张长图<br>`[JM本子号]本子标题.png` | 为各章节图片目录生成对应章节元数据（默认 `meta_jm.yml`），且优先于其他导出 Feature 执行 |
+| `download_photo` | 该章节导出为 PDF<br>`[JM章节号]章节标题.pdf` | 该章节打包为 ZIP<br>`[JM章节号]章节标题.zip` | 该章节拼接为长图<br>`[JM章节号]章节标题.png` | 在当前章节图片目录生成章节元数据（默认 `meta_jm.yml`） |
 
 当你显式传入参数时（如 `filename_rule='[JM{Pid}]{Ptitle}'`），**你的配置优先**，不会被自适应覆盖。
 

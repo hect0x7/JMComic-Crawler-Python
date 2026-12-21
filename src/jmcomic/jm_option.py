@@ -996,7 +996,7 @@ class JmOption:
 
         隐式插件约束规范：
         1. 不污染配置原值：仅在运行期按需派生，不回写 self.plugins.src_dict，保持 to_file() 原值纯净。
-        2. 显式配置优先：同阶段已显式配置同名插件（或同目标）时，隐式派生让路，避免重复执行。
+        2. 显式配置优先：同阶段 plugins.<group> 中已显式配置同名插件时，隐式派生整体返回 [] 让路，不做跨阶段探测或子参数差集拆分，保证 get_implicit_plugins 对 self 纯函数化。
         3. 执行顺序固定前置：经由 get_effective_plugins() 拼装，统一排在同阶段显式插件之前。
         4. 单一固定生命周期：每个快捷开关只绑定单一固定生命周期；自定义时机或高级参数改用显式 plugins 配置。
         5. 依赖检查统一收口：所有隐式派生阶段均注册在 IMPLICIT_PLUGIN_GROUPS 中，与显式插件走同一套 check_plugins_dependencies()。
@@ -1022,36 +1022,22 @@ class JmOption:
             raw_metadata = self.download.get('metadata', None)
             if not raw_metadata:
                 return []
+            # 用户已在同阶段显式配置 metadata 插件时整块让路，不重复派生
+            explicit_photo = self.plugins.src_dict.get('after_photo')
+            if isinstance(explicit_photo, list) and any(
+                isinstance(item, dict) and item.get('plugin') == 'metadata'
+                for item in explicit_photo
+            ):
+                return []
 
             from .jm_metadata import normalize_metadata_targets
             targets = normalize_metadata_targets(raw_metadata)
             if not targets:
                 return []
 
-            # 若用户已在 plugins 中显式配置了某些 metadata 目标（如自定义 calibre_* 或 jms_format=json），
-            # 交由显式插件负责对应目标，隐式插件仅补齐剩余目标。
-            # 注意：仅当本次确为整本下载（download_type == 'album'）时才扣除 after_album 显式配置，
-            # 避免单话 download_photo 不触发 after_album 导致元数据漏写。
-            from .jm_task_context import JTC
-            groups_to_check = ('after_photo', 'after_album') if JTC.get_context().get('download_type') == 'album' else ('after_photo',)
-            explicit_targets = set()
-            for g in groups_to_check:
-                explicit_list = self.plugins.src_dict.get(g)
-                if not isinstance(explicit_list, list):
-                    continue
-                for item in explicit_list:
-                    if isinstance(item, dict) and item.get('plugin') == 'metadata':
-                        kw = item.get('kwargs') or {}
-                        raw_t = kw.get('targets', 'jms') if isinstance(kw, dict) else 'jms'
-                        explicit_targets.update(normalize_metadata_targets(raw_t))
-
-            remaining_targets = [t for t in targets if t not in explicit_targets]
-            if not remaining_targets:
-                return []
-
             return [{
                 'plugin': 'metadata',
-                'kwargs': {'targets': remaining_targets},
+                'kwargs': {'targets': targets},
             }]
 
         if group == 'after_album':

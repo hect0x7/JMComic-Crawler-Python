@@ -2,7 +2,7 @@
 本子/章节元数据构建、序列化、落盘与读取工具。
 
 面向用户的目标（targets）：
-- jms：给 jm-view-server 及本地阅读使用（默认写出 .meta_jm.yaml，可在插件中切换 jms_format='json'）
+- jms：给 jm-view-server 及本地阅读使用（默认写出 meta_jm.yml，可在插件中切换 jms_format='json'）
 - comicinfo：ComicInfo.xml（Komga / Kavita / Mihon 等漫画阅读器通用）
 - calibre：metadata.opf（委托 jmcomic-calibre 生成，供 Calibre 导入）
 """
@@ -11,13 +11,10 @@ from __future__ import annotations
 import datetime
 import json
 import os
+import re
 import tempfile
-import threading
 import xml.etree.ElementTree as ET
-from collections.abc import Callable
 from typing import Any
-
-_METADATA_WRITE_LOCK = threading.Lock()
 
 METADATA_SCHEMA_VERSION = 1
 
@@ -40,13 +37,24 @@ METADATA_JMS_FORMATS: tuple[str, ...] = (
 )
 
 DEFAULT_METADATA_FILENAME_MAP: dict[str, str] = {
-    METADATA_FORMAT_YAML: '.meta_jm.yaml',
-    METADATA_FORMAT_JSON: '.meta_jm.json',
+    METADATA_FORMAT_YAML: 'meta_jm.yml',
+    METADATA_FORMAT_JSON: 'meta_jm.json',
     METADATA_FORMAT_COMICINFO: 'ComicInfo.xml',
     METADATA_FORMAT_OPF: 'metadata.opf',
 }
 
+METADATA_READ_PRIORITY: tuple[str, ...] = (
+    METADATA_FORMAT_YAML,
+    METADATA_FORMAT_JSON,
+    METADATA_FORMAT_COMICINFO,
+    METADATA_FORMAT_OPF,
+)
+
 KNOWN_METADATA_FILENAMES = frozenset(DEFAULT_METADATA_FILENAME_MAP.values())
+
+_XML_ENCODING_RE = re.compile(r'encoding\s*=\s*["\']([^"\']+)["\']', re.IGNORECASE)
+_XML_DECL_ENCODING_RE = re.compile(r'^(<\?xml\b[^?]*?)\bencoding\s*=\s*["\'][^"\']+["\']', re.IGNORECASE)
+_WEB_ALBUM_ID_RE = re.compile(r'/album/(\d+)')
 
 
 def get_yaml_safe_loader():
@@ -214,7 +222,6 @@ def build_photo_metadata(
             },
             'episodes': episodes,
             'photo': dict(photo_entry),
-            'photos': [dict(photo_entry)],
             'downloaded_at': timestamp,
         }
 
@@ -240,39 +247,8 @@ def build_photo_metadata(
         'stats': {},
         'episodes': [dict(photo_entry)],
         'photo': dict(photo_entry),
-        'photos': [dict(photo_entry)],
         'downloaded_at': timestamp,
     }
-
-
-def merge_same_dir_photo_metadata(existing: dict[str, Any] | None, incoming: dict[str, Any]) -> dict[str, Any]:
-    """
-    当多章被拍平下载到同一个目录（如 Bd / Aid）时，合并同一本子的 photos 列表，
-    保留所有已落盘章节条目，同时用最新元数据刷新本子主体字段。
-    """
-    if not isinstance(existing, dict):
-        return incoming
-    if str(existing.get('album_id', '')) != str(incoming.get('album_id', '')):
-        return incoming
-
-    merged = dict(incoming)
-    existing_entries = existing.get('photos') or (
-        [existing['photo']] if isinstance(existing.get('photo'), dict) else []
-    )
-    by_pid: dict[str, dict[str, Any]] = {}
-    for entry in [*existing_entries, *(incoming.get('photos') or [])]:
-        if isinstance(entry, dict) and entry.get('photo_id'):
-            item = {
-                'photo_id': str(entry['photo_id']),
-                'index': _safe_int(entry.get('index', 1), 1),
-                'title': str(entry.get('title', '') or ''),
-            }
-            if 'page_count' in entry:
-                item['page_count'] = _safe_int(entry.get('page_count', 0), 0)
-            by_pid[item['photo_id']] = item
-
-    merged['photos'] = sorted(by_pid.values(), key=lambda item: (item['index'], item['photo_id']))
-    return merged
 
 
 def serialize_metadata_yaml(data: dict[str, Any]) -> str:
@@ -289,6 +265,9 @@ def serialize_metadata_yaml(data: dict[str, Any]) -> str:
 
 
 def parse_metadata_yaml(text: str) -> dict[str, Any]:
+    """
+    解析 YAML 元数据文本；非映射根节点返回空字典，语法错误向上抛出。
+    """
     import yaml
     loader = get_yaml_safe_loader()
     data = yaml.load(text, Loader=loader)
@@ -297,6 +276,292 @@ def parse_metadata_yaml(text: str) -> dict[str, Any]:
 
 def serialize_metadata_json(data: dict[str, Any]) -> str:
     return json.dumps(data, ensure_ascii=False, indent=2) + '\n'
+
+
+def parse_metadata_json(text: str) -> dict[str, Any]:
+    """
+    解析 JSON 元数据文本；非对象根节点返回空字典，语法错误向上抛出 JSONDecodeError。
+    """
+    data = json.loads(text)
+    return data if isinstance(data, dict) else {}
+
+
+def _local_xml_tag(tag: str) -> str:
+    """去除 XML 标签名或属性名中的命名空间前缀 `{ns}`。"""
+    return tag.rsplit('}', 1)[-1]
+
+
+def _split_csv(value: str | None) -> list[str]:
+    """按逗号切分并去重保序，过滤空白项。"""
+    if not value:
+        return []
+    items: list[str] = []
+    seen: set[str] = set()
+    for part in value.split(','):
+        cleaned = part.strip()
+        if cleaned and cleaned not in seen:
+            seen.add(cleaned)
+            items.append(cleaned)
+    return items
+
+
+def _parse_notes_kv(notes: str) -> dict[str, str]:
+    """解析 ComicInfo Notes 中形如 `source=jmcomic; album_id=123; photo_id=456` 的键值片段。"""
+    parsed: dict[str, str] = {}
+    if not notes:
+        return parsed
+    for segment in notes.split(';'):
+        if '=' not in segment:
+            continue
+        k, v = segment.split('=', 1)
+        key = k.strip().lower()
+        val = v.strip()
+        if key and val:
+            parsed[key] = val
+    return parsed
+
+
+def _parse_xml_root(text: str, label: str) -> ET.Element | None:
+    """解析 XML 文本返回根节点；空白文本返回 None，畸形 XML 抛出 ValueError。"""
+    stripped = text.lstrip('\ufeff').strip()
+    if not stripped:
+        return None
+    # 已解码为 str 后若头部声明 encoding="utf-16" 等非 UTF-8 编码，先移除声明中的 encoding 属性再交给 Expat
+    normalized = _XML_DECL_ENCODING_RE.sub(r'\1', stripped, count=1)
+    try:
+        return ET.fromstring(normalized)
+    except ET.ParseError as e:
+        raise ValueError(f'{label} XML 解析失败: {e}') from e
+
+
+def _format_ymd(year: str, month: str, day: str) -> str:
+    """将 ComicInfo 的 Year/Month/Day 拼装为 ISO 风格日期字符串。"""
+    if not (year and year.isdigit()):
+        return ''
+    y = f'{int(year):04d}'
+    if month and month.isdigit():
+        m = f'{int(month):02d}'
+        if day and day.isdigit():
+            return f'{y}-{m}-{int(day):02d}'
+        return f'{y}-{m}'
+    return y
+
+
+def parse_metadata_comicinfo(text: str) -> dict[str, Any]:
+    """
+    解析 ComicInfo.xml 文本并归一化为与 meta_jm.yml 对齐的字典结构。
+
+    - 空白文本或根节点非 `<ComicInfo>` 返回空字典 `{}`；
+    - 畸形 XML 抛出 `ValueError`（由 `read_metadata_file` / `read_dir_metadata` 负责安全跳过损坏文件）。
+    """
+    root = _parse_xml_root(text, 'ComicInfo.xml')
+    if root is None or _local_xml_tag(root.tag).lower() != 'comicinfo':
+        return {}
+
+    fields: dict[str, str] = {}
+    for child in root:
+        tag = _local_xml_tag(child.tag)
+        val = (child.text or '').strip()
+        if val and tag not in fields:
+            fields[tag] = val
+    if not fields:
+        return {}
+
+    title = fields.get('Title', '')
+    series = fields.get('Series', '')
+    number_raw = fields.get('Number', '')
+    count_raw = fields.get('Count', '')
+    web = fields.get('Web', '')
+    notes = fields.get('Notes', '')
+    notes_kv = _parse_notes_kv(notes)
+
+    source = notes_kv.get('source') or (
+        'jmcomic' if ('18comic' in web.lower() or 'jmcomic' in web.lower()) else METADATA_FORMAT_COMICINFO
+    )
+    album_id = notes_kv.get('album_id', '')
+    if not album_id and web:
+        match = _WEB_ALBUM_ID_RE.search(web)
+        if match:
+            album_id = match.group(1)
+    photo_id = notes_kv.get('photo_id', '')
+
+    is_multi = bool(series and (number_raw or count_raw))
+    if is_multi:
+        name = series
+        photo_title = title or series
+        works: list[str] = []
+    else:
+        name = title or series
+        photo_title = title or series
+        works = _split_csv(series) if (series and title and series != title) else []
+
+    page_count = _safe_int(fields.get('PageCount'), 0)
+    count_val = _safe_int(count_raw, 0)
+    photo_index = _safe_int(number_raw, 1) if number_raw else 1
+
+    return {
+        'format': METADATA_FORMAT_COMICINFO,
+        'source': source,
+        'album_id': album_id,
+        'name': name,
+        'authors': _split_csv(fields.get('Writer') or fields.get('Author') or fields.get('Penciller')),
+        'tags': _split_csv(fields.get('Tags') or fields.get('Genre')),
+        'actors': _split_csv(fields.get('Characters')),
+        'works': works,
+        'description': fields.get('Summary', ''),
+        'pub_date': _format_ymd(fields.get('Year', ''), fields.get('Month', ''), fields.get('Day', '')),
+        'page_count': page_count,
+        'episodes_count': count_val,
+        'count': count_val,
+        'web': web,
+        'notes': notes,
+        'photo': {
+            'photo_id': photo_id,
+            'index': photo_index,
+            'title': photo_title,
+            'page_count': page_count,
+        },
+    }
+
+
+def parse_metadata_opf(text: str) -> dict[str, Any]:
+    """
+    解析 Calibre / OPF（metadata.opf）中的 Dublin Core 元素并归一化为标准字典结构。
+
+    - 空白文本或缺少 `<metadata>` 节点返回空字典 `{}`；
+    - 畸形 XML 抛出 `ValueError`（由 `read_metadata_file` / `read_dir_metadata` 负责安全跳过损坏文件）。
+    """
+    root = _parse_xml_root(text, 'metadata.opf')
+    if root is None:
+        return {}
+
+    root_tag = _local_xml_tag(root.tag).lower()
+    if root_tag == 'metadata':
+        meta_el = root
+    elif root_tag == 'package':
+        meta_el = next(
+            (child for child in root if _local_xml_tag(child.tag).lower() == 'metadata'),
+            None,
+        )
+    else:
+        return {}
+
+    if meta_el is None:
+        return {}
+
+    name = ''
+    authors: list[str] = []
+    tags: list[str] = []
+    description = ''
+    pub_date = ''
+    web = ''
+    album_id = ''
+    fallback_numeric_id = ''
+    source_hint = ''
+    publisher = ''
+    language = ''
+    has_jm_scheme = False
+    has_any_field = False
+
+    def _append_unique(target: list[str], value: str) -> None:
+        if value and value not in target:
+            target.append(value)
+
+    for child in meta_el:
+        tag = _local_xml_tag(child.tag).lower()
+        val = (child.text or '').strip()
+        if not val:
+            continue
+
+        if tag == 'title':
+            has_any_field = True
+            if not name:
+                name = val
+        elif tag == 'creator':
+            has_any_field = True
+            _append_unique(authors, val)
+        elif tag == 'subject':
+            has_any_field = True
+            _append_unique(tags, val)
+        elif tag == 'description':
+            has_any_field = True
+            if not description:
+                description = val
+        elif tag == 'date':
+            has_any_field = True
+            if not pub_date:
+                pub_date = val
+        elif tag == 'publisher':
+            has_any_field = True
+            if not publisher:
+                publisher = val
+        elif tag == 'language':
+            has_any_field = True
+            if not language:
+                language = val
+        elif tag == 'source':
+            has_any_field = True
+            if val.startswith(('http://', 'https://')):
+                if not web:
+                    web = val
+            elif not source_hint:
+                source_hint = val
+        elif tag == 'identifier':
+            has_any_field = True
+            scheme = ''
+            for attr_k, attr_v in child.attrib.items():
+                if _local_xml_tag(attr_k).lower() == 'scheme':
+                    scheme = str(attr_v or '').strip().lower()
+                    break
+            if scheme in ('jm', 'jmcomic', 'album_id', 'jm_id'):
+                has_jm_scheme = True
+                if not album_id:
+                    album_id = val
+            elif val.startswith(('http://', 'https://')):
+                if not web:
+                    web = val
+            elif val.isdigit() and not fallback_numeric_id:
+                fallback_numeric_id = val
+
+    if not has_any_field:
+        return {}
+
+    if not album_id and web:
+        match = _WEB_ALBUM_ID_RE.search(web)
+        if match:
+            album_id = match.group(1)
+    if not album_id and fallback_numeric_id:
+        album_id = fallback_numeric_id
+
+    if (
+        has_jm_scheme
+        or '18comic' in web.lower()
+        or 'jmcomic' in web.lower()
+        or publisher.lower() == 'jmcomic'
+        or source_hint.lower() == 'jmcomic'
+    ):
+        source = 'jmcomic'
+    elif source_hint:
+        source = source_hint
+    else:
+        source = METADATA_FORMAT_OPF
+
+    result: dict[str, Any] = {
+        'format': METADATA_FORMAT_OPF,
+        'source': source,
+        'album_id': album_id,
+        'name': name,
+        'authors': authors,
+        'tags': tags,
+        'description': description,
+        'pub_date': pub_date,
+        'web': web,
+    }
+    if publisher:
+        result['publisher'] = publisher
+    if language:
+        result['language'] = language
+    return result
 
 
 def _parse_date_ymd(date_str: str) -> tuple[str | None, str | None, str | None]:
@@ -394,19 +659,122 @@ def atomic_write_text(filepath: str, content: str) -> None:
                 pass
 
 
-def _read_existing_structured_meta(filepath: str, fmt: str) -> dict[str, Any] | None:
-    if not os.path.isfile(filepath):
-        return None
+def _detect_metadata_format(filepath: str) -> str | None:
+    """根据文件名或扩展名推断元数据格式，无法识别时返回 None。"""
+    basename = os.path.basename(filepath).lower()
+    for fmt, known_name in DEFAULT_METADATA_FILENAME_MAP.items():
+        if basename == known_name.lower():
+            return fmt
+    _, ext = os.path.splitext(basename)
+    if ext in ('.yml', '.yaml'):
+        return METADATA_FORMAT_YAML
+    if ext == '.json':
+        return METADATA_FORMAT_JSON
+    if ext == '.xml':
+        return METADATA_FORMAT_COMICINFO
+    if ext == '.opf':
+        return METADATA_FORMAT_OPF
+    return None
+
+
+def _decode_metadata_bytes(raw: bytes, fmt: str) -> str:
+    """
+    解码元数据文件字节流，兼容 UTF-8、UTF-8 BOM、UTF-16（含/不含 BOM）以及 XML 声明编码。
+    """
+    if raw.startswith((b'\xff\xfe', b'\xfe\xff')):
+        return raw.decode('utf-16')
+    if raw.startswith(b'\xef\xbb\xbf'):
+        return raw.decode('utf-8-sig')
+    if fmt in (METADATA_FORMAT_COMICINFO, METADATA_FORMAT_OPF):
+        if len(raw) >= 4 and (raw[:4] == b'<\x00?\x00' or raw[:2] == b'<\x00'):
+            return raw.decode('utf-16-le')
+        if len(raw) >= 4 and (raw[:4] == b'\x00<\x00?' or raw[:2] == b'\x00<'):
+            return raw.decode('utf-16-be')
+        head = raw[:200].decode('ascii', errors='ignore')
+        match = _XML_ENCODING_RE.search(head)
+        if match:
+            enc = match.group(1).strip()
+            if enc:
+                return raw.decode(enc)
+    return raw.decode('utf-8')
+
+
+def read_metadata_file(filepath: str) -> dict[str, Any]:
+    """
+    读取单个元数据文件并分发到对应的 `parse_metadata_*` 解析函数。
+
+    - 支持 `meta_jm.yml` / `meta_jm.json` / `ComicInfo.xml` / `metadata.opf` 及同扩展名文件；
+    - 自动处理 UTF-8 / UTF-8-SIG / UTF-16 XML 编码；
+    - 成功解析非空字典时，附加 `format`、`source`、`filepath`、`filename` 字段；
+    - 文件不存在、无法读取、格式不支持、内容为空或损坏时安全返回空字典 `{}`。
+    """
+    if not filepath or not os.path.isfile(filepath):
+        return {}
+    fmt = _detect_metadata_format(filepath)
+    if fmt is None:
+        return {}
+
     try:
-        with open(filepath, 'r', encoding='utf-8') as f:
-            text = f.read()
+        with open(filepath, 'rb') as handle:
+            raw = handle.read()
+        text = _decode_metadata_bytes(raw, fmt)
+    except (OSError, UnicodeError, LookupError):
+        return {}
+
+    try:
         if fmt == METADATA_FORMAT_YAML:
-            return parse_metadata_yaml(text)
-        if fmt == METADATA_FORMAT_JSON:
-            parsed = json.loads(text)
-            return parsed if isinstance(parsed, dict) else None
-    except Exception:
-        return None
+            import yaml
+            try:
+                parsed = parse_metadata_yaml(text)
+            except yaml.YAMLError:
+                return {}
+        elif fmt == METADATA_FORMAT_JSON:
+            parsed = parse_metadata_json(text)
+        elif fmt == METADATA_FORMAT_COMICINFO:
+            parsed = parse_metadata_comicinfo(text)
+        elif fmt == METADATA_FORMAT_OPF:
+            parsed = parse_metadata_opf(text)
+        else:
+            return {}
+    except ValueError:
+        return {}
+
+    if not parsed:
+        return {}
+
+    abs_path = os.path.abspath(filepath)
+    result = dict(parsed)
+    result['format'] = fmt
+    result.setdefault('source', fmt)
+    result['filepath'] = abs_path
+    result['filename'] = os.path.basename(abs_path)
+    return result
+
+
+def find_metadata_files(dirpath: str) -> list[str]:
+    """
+    查找目录下存在的已知元数据文件，按读取优先级返回绝对路径列表：
+    meta_jm.yml > meta_jm.json > ComicInfo.xml > metadata.opf。
+    """
+    if not dirpath or not os.path.isdir(dirpath):
+        return []
+    found: list[str] = []
+    for fmt in METADATA_READ_PRIORITY:
+        candidate = os.path.abspath(os.path.join(dirpath, DEFAULT_METADATA_FILENAME_MAP[fmt]))
+        if os.path.isfile(candidate):
+            found.append(candidate)
+    return found
+
+
+def read_dir_metadata(dirpath: str) -> dict[str, Any] | None:
+    """
+    按 `find_metadata_files(dirpath)` 的优先级依次读取目录元数据，
+    返回首个成功解析的非空元数据字典；自动跳过损坏或无法读取的文件，全部失败时返回 None。
+    """
+    for path in find_metadata_files(dirpath):
+        data = read_metadata_file(path)
+        if data:
+            return data
     return None
 
 
@@ -422,7 +790,6 @@ def write_photo_metadata_entries(
     download_cover: bool = True,
     on_opf_ignored=None,
     on_warning=None,
-    on_written: Callable[[str, str], None] | None = None,
 ) -> list[tuple[str, str]]:
     """
     将指定目标的元数据写入 photo 所在目录，返回实际写出的 (format, abs_filepath) 列表。
@@ -441,20 +808,12 @@ def write_photo_metadata_entries(
 
         if fmt in (METADATA_FORMAT_YAML, METADATA_FORMAT_JSON):
             serializer = serialize_metadata_yaml if fmt == METADATA_FORMAT_YAML else serialize_metadata_json
-            with _METADATA_WRITE_LOCK:
-                existing = _read_existing_structured_meta(filepath, fmt)
-                data = merge_same_dir_photo_metadata(existing, base_meta)
-                atomic_write_text(filepath, serializer(data))
+            atomic_write_text(filepath, serializer(base_meta))
             written.append((fmt, filepath))
-            if on_written is not None:
-                on_written(fmt, filepath)
 
         elif fmt == METADATA_FORMAT_COMICINFO:
-            with _METADATA_WRITE_LOCK:
-                atomic_write_text(filepath, serialize_metadata_comicinfo(base_meta))
+            atomic_write_text(filepath, serialize_metadata_comicinfo(base_meta))
             written.append((fmt, filepath))
-            if on_written is not None:
-                on_written(fmt, filepath)
 
         elif fmt == METADATA_FORMAT_OPF:
             if album_obj is None:
@@ -467,19 +826,16 @@ def write_photo_metadata_entries(
             if download_cover and include_cover and downloader is not None and downloader.client is not None:
                 if not os.path.exists(cover_path):
                     downloader.client.download_album_cover(album_obj.id, cover_path, '')
-            with _METADATA_WRITE_LOCK:
-                jmcomic_calibre.export_opf(
-                    album=album_obj,
-                    opf_path=filepath,
-                    fields=calibre_fields,
-                    include_cover=include_cover,
-                    on_ignored=on_opf_ignored,
-                )
+            jmcomic_calibre.export_opf(
+                album=album_obj,
+                opf_path=filepath,
+                fields=calibre_fields,
+                include_cover=include_cover,
+                on_ignored=on_opf_ignored,
+            )
             if include_cover and downloader is not None and os.path.isfile(cover_path):
                 downloader.record_metadata_filepath(photo, cover_path)
             written.append((fmt, filepath))
-            if on_written is not None:
-                on_written(fmt, filepath)
 
     return written
 

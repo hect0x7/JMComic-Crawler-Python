@@ -32,11 +32,19 @@ from jmcomic import (
     ProgressDownloader,
     ZipPlugin,
     build_photo_metadata,
+    find_metadata_files,
     jm_task_context,
     normalize_jms_format,
     normalize_metadata_targets,
+    parse_metadata_comicinfo,
+    parse_metadata_json,
+    parse_metadata_opf,
     parse_metadata_yaml,
+    read_dir_metadata,
+    read_metadata_file,
     resolve_metadata_specs,
+    serialize_metadata_comicinfo,
+    serialize_metadata_json,
     serialize_metadata_yaml,
 )
 
@@ -81,6 +89,15 @@ def _make_photo(album=None, photo_id='0422866', sort=1, name='第1话 序章'):
         author='单章作者',
         from_album=album,
     )
+
+
+def _make_sync_downloader(option: JmOption, client=None) -> JmDownloader:
+    """构造离线同步下载器，跳过 create_client() 的真实网络建连。"""
+    class _OfflineJmDownloader(JmDownloader):
+        def create_client(self):
+            return client
+
+    return _OfflineJmDownloader(option)
 
 
 def _create_sample_image(path: str):
@@ -134,7 +151,7 @@ class TestJmMetadata(unittest.TestCase):
 
         self.assertEqual(
             resolve_metadata_specs(['jms', 'comicinfo', 'calibre'], jms_format='json'),
-            [('json', '.meta_jm.json'), ('comicinfo', 'ComicInfo.xml'), ('opf', 'metadata.opf')],
+            [('json', 'meta_jm.json'), ('comicinfo', 'ComicInfo.xml'), ('opf', 'metadata.opf')],
         )
 
     def test_yaml_roundtrip_and_no_private_fields(self):
@@ -144,6 +161,7 @@ class TestJmMetadata(unittest.TestCase):
 
         self.assertNotIn('is_favorite', data)
         self.assertNotIn('liked', data)
+        self.assertNotIn('photos', data)
         self.assertEqual(data['scope'], 'album')
         self.assertEqual(data['stats'], {'likes': '1.2K', 'views': '45.6K', 'comment_count': 87})
 
@@ -160,6 +178,7 @@ class TestJmMetadata(unittest.TestCase):
     def test_standalone_photo_metadata_scope(self):
         photo = _make_photo(album=None, photo_id='998877', sort=1, name='独立章节')
         data = build_photo_metadata(photo)
+        self.assertNotIn('photos', data)
         self.assertEqual(data['scope'], 'photo')
         self.assertEqual(data['album_id'], '998877')
         self.assertEqual(data['authors'], ['单章作者'])
@@ -189,38 +208,6 @@ class TestJmMetadata(unittest.TestCase):
             self.assertNotIn('after_photo', reloaded.plugins.src_dict)
             self.assertEqual(reloaded.download.metadata, ['jms', 'comicinfo'])
 
-    def test_flattened_multi_chapter_dir_merges_photos(self):
-        with tempfile.TemporaryDirectory() as tmpdir:
-            option = JmOption.construct({
-                'dir_rule': {'rule': 'Bd / Aid', 'base_dir': tmpdir},
-                'plugins': {
-                    'after_photo': [
-                        {'plugin': 'metadata', 'kwargs': {'targets': ['jms'], 'jms_format': 'yaml'}},
-                        {'plugin': 'metadata', 'kwargs': {'targets': ['jms'], 'jms_format': 'json'}},
-                    ],
-                },
-            })
-            downloader = JmDownloader(option)
-            album = _make_album(album_id='500100', multi=True)
-            p1 = _make_photo(album=album, photo_id='500100', sort=1, name='第1话')
-            p2 = _make_photo(album=album, photo_id='500101', sort=2, name='第2话')
-
-            _register_downloaded_images(downloader, option, p1, ('00001.jpg',))
-            downloader.after_photo(p1)
-            _register_downloaded_images(downloader, option, p2, ('00002.jpg',))
-            downloader.after_photo(p2)
-
-            meta_yaml = os.path.join(tmpdir, '500100', '.meta_jm.yaml')
-            meta_json = os.path.join(tmpdir, '500100', '.meta_jm.json')
-            self.assertTrue(os.path.isfile(meta_yaml))
-            self.assertTrue(os.path.isfile(meta_json))
-
-            parsed_yaml = parse_metadata_yaml(open(meta_yaml, encoding='utf-8').read())
-            self.assertEqual([p['photo_id'] for p in parsed_yaml['photos']], ['500100', '500101'])
-
-            parsed_json = json.loads(open(meta_json, encoding='utf-8').read())
-            self.assertEqual([p['photo_id'] for p in parsed_json['photos']], ['500100', '500101'])
-
     def test_async_downloader_triggers_implicit_metadata(self):
         with tempfile.TemporaryDirectory() as tmpdir:
             option = JmOption.construct({
@@ -234,7 +221,7 @@ class TestJmMetadata(unittest.TestCase):
 
             asyncio.run(downloader.after_photo(photo))
 
-            yaml_path = os.path.join(photo_dir, '.meta_jm.yaml')
+            yaml_path = os.path.join(photo_dir, 'meta_jm.yml')
             xml_path = os.path.join(photo_dir, 'ComicInfo.xml')
             self.assertTrue(os.path.isfile(yaml_path))
             self.assertTrue(os.path.isfile(xml_path))
@@ -260,14 +247,14 @@ class TestJmMetadata(unittest.TestCase):
                     }],
                 },
             })
-            downloader = JmDownloader(option)
+            downloader = _make_sync_downloader(option)
             album = _make_album(album_id='888222', multi=False)
             photo = _make_photo(album=album, photo_id='888222', sort=1, name='单章')
             downloader.begin_manifest(album)
             photo_dir = _register_downloaded_images(downloader, option, photo)
 
             downloader.after_photo(photo)
-            self.assertTrue(os.path.isfile(os.path.join(photo_dir, '.meta_jm.yaml')))
+            self.assertTrue(os.path.isfile(os.path.join(photo_dir, 'meta_jm.yml')))
             self.assertTrue(os.path.isfile(os.path.join(photo_dir, 'ComicInfo.xml')))
 
             downloader.after_album(album)
@@ -276,7 +263,7 @@ class TestJmMetadata(unittest.TestCase):
             self.assertTrue(os.path.isfile(zip_path))
             with zipfile.ZipFile(zip_path, 'r') as zf:
                 names = set(zf.namelist())
-                self.assertTrue(any(n.endswith('.meta_jm.yaml') for n in names), names)
+                self.assertTrue(any(n.endswith('meta_jm.yml') for n in names), names)
                 self.assertTrue(any(n.endswith('ComicInfo.xml') for n in names), names)
                 self.assertTrue(any(n.endswith('00001.jpg') for n in names), names)
 
@@ -286,16 +273,16 @@ class TestJmMetadata(unittest.TestCase):
     def test_feature_order_and_dedup_with_zip(self):
         with tempfile.TemporaryDirectory() as tmpdir:
             zip_dir = os.path.join(tmpdir, 'zips')
+            # 1) 仅通过 Feature 导出，故意把 export_zip 写在 export_metadata 前面，验证框架自动先跑 metadata
             option = JmOption.construct({
                 'dir_rule': {'rule': 'Bd / Pname', 'base_dir': tmpdir},
             })
-            downloader = JmDownloader(option)
+            downloader = _make_sync_downloader(option)
             album = _make_album(album_id='999333', multi=False)
             photo = _make_photo(album=album, photo_id='999333', sort=1, name='顺序测试')
             downloader.begin_manifest(album)
             photo_dir = _register_downloaded_images(downloader, option, photo)
 
-            # 故意把 export_zip 写在 export_metadata 前面，验证框架自动先跑 metadata
             with jm_task_context(download_type='album'):
                 downloader.add_features([
                     Feature.export_zip(zip_dir=zip_dir, filename_rule='Aid', delete_original_file=True),
@@ -305,8 +292,35 @@ class TestJmMetadata(unittest.TestCase):
 
             zip_path = os.path.join(zip_dir, '999333.zip')
             with zipfile.ZipFile(zip_path, 'r') as zf:
-                self.assertTrue(any(n.endswith('.meta_jm.yaml') for n in zf.namelist()))
+                meta_entries = [n for n in zf.namelist() if n.endswith('meta_jm.yml')]
+                self.assertEqual(len(meta_entries), 1, zf.namelist())
             self.assertFalse(os.path.exists(photo_dir))
+
+            # 2) 同时开启 download.metadata 与 Feature.export_metadata：幂等重写且 ZIP 中仅收录一份 meta_jm.yml
+            option_both = JmOption.construct({
+                'dir_rule': {'rule': 'Bd / Pname', 'base_dir': tmpdir},
+                'download': {'metadata': True},
+            })
+            dl_both = _make_sync_downloader(option_both)
+            album2 = _make_album(album_id='999334', multi=False)
+            photo2 = _make_photo(album=album2, photo_id='999334', sort=1, name='幂等重写测试')
+            dl_both.begin_manifest(album2)
+            photo_dir2 = _register_downloaded_images(dl_both, option_both, photo2)
+
+            dl_both.after_photo(photo2)
+            self.assertTrue(os.path.isfile(os.path.join(photo_dir2, 'meta_jm.yml')))
+            with jm_task_context(download_type='album'):
+                dl_both.add_features([
+                    Feature.export_zip(zip_dir=zip_dir, filename_rule='Aid', delete_original_file=True),
+                    Feature.export_metadata(targets=['jms']),
+                ])
+                dl_both.after_album(album2)
+
+            zip_path2 = os.path.join(zip_dir, '999334.zip')
+            with zipfile.ZipFile(zip_path2, 'r') as zf:
+                meta_entries2 = [n for n in zf.namelist() if n.endswith('meta_jm.yml')]
+                self.assertEqual(len(meta_entries2), 1, zf.namelist())
+            self.assertFalse(os.path.exists(photo_dir2))
 
     def test_img2pdf_and_long_img_clean_metadata_on_delete(self):
         with tempfile.TemporaryDirectory() as tmpdir:
@@ -324,7 +338,7 @@ class TestJmMetadata(unittest.TestCase):
                     }],
                 },
             })
-            dl_pdf = JmDownloader(option_pdf)
+            dl_pdf = _make_sync_downloader(option_pdf)
             album_pdf = _make_album(album_id='311001', multi=False)
             photo_pdf = _make_photo(album=album_pdf, photo_id='311001', sort=1, name='PDF章节')
             dl_pdf.begin_manifest(album_pdf)
@@ -345,7 +359,7 @@ class TestJmMetadata(unittest.TestCase):
                     }],
                 },
             })
-            dl_long = JmDownloader(option_long)
+            dl_long = _make_sync_downloader(option_long)
             album_long = _make_album(album_id='311002', multi=False)
             photo_long = _make_photo(album=album_long, photo_id='311002', sort=1, name='长图章节')
             dl_long.begin_manifest(album_long)
@@ -398,44 +412,6 @@ class TestJmMetadata(unittest.TestCase):
             JmModuleConfig.CLASS_DOWNLOADER = orig_sync_cls
             JmModuleConfig.CLASS_ASYNC_DOWNLOADER = orig_async_cls
 
-    def test_reused_downloader_regenerates_metadata_after_zip_cleanup(self):
-        with tempfile.TemporaryDirectory() as tmpdir:
-            zip_dir = os.path.join(tmpdir, 'zips')
-            option = JmOption.construct({
-                'dir_rule': {'rule': 'Bd / Pname', 'base_dir': tmpdir},
-                'download': {'metadata': True},
-                'plugins': {
-                    'after_album': [{
-                        'plugin': 'zip',
-                        'kwargs': {
-                            'level': 'album',
-                            'zip_dir': zip_dir,
-                            'filename_rule': 'Aid',
-                            'delete_original_file': True,
-                        },
-                    }],
-                },
-            })
-            downloader = JmDownloader(option)
-            album = _make_album(album_id='610001', multi=False)
-            photo = _make_photo(album=album, photo_id='610001', sort=1, name='复用下载器')
-
-            downloader.begin_manifest(album)
-            photo_dir = _register_downloaded_images(downloader, option, photo)
-            yaml_path = os.path.join(photo_dir, '.meta_jm.yaml')
-
-            downloader.after_photo(photo)
-            self.assertTrue(downloader.has_written_metadata(photo.photo_id, 'yaml', yaml_path))
-            downloader.after_album(album)
-            self.assertFalse(os.path.exists(yaml_path))
-            self.assertFalse(downloader.has_written_metadata(photo.photo_id, 'yaml', yaml_path))
-
-            # 复用同一个 downloader 再次落盘，应重新写出被 ZIP 清理掉的元数据文件
-            _register_downloaded_images(downloader, option, photo)
-            downloader.after_photo(photo)
-            self.assertTrue(os.path.isfile(yaml_path))
-            self.assertTrue(downloader.has_written_metadata(photo.photo_id, 'yaml', yaml_path))
-
     def test_calibre_include_cover_tracks_cover_into_zip_sync_and_async(self):
         fake_calibre = types.ModuleType('jmcomic_calibre')
         fake_calibre.__spec__ = importlib.machinery.ModuleSpec('jmcomic_calibre', loader=None)
@@ -481,8 +457,7 @@ class TestJmMetadata(unittest.TestCase):
                     photo = _make_photo(album=album, photo_id='620001', sort=1, name='封面测试')
 
                     if mode == 'sync':
-                        downloader = JmDownloader(option)
-                        downloader.client = FakeSyncClient()
+                        downloader = _make_sync_downloader(option, client=FakeSyncClient())
                     else:
                         downloader = JmAsyncDownloader(option)
                         downloader.client = FakeAsyncClient()
@@ -540,74 +515,156 @@ class TestJmMetadata(unittest.TestCase):
             mock_mkdir.assert_called_once()
             self.assertEqual(save_path, os.path.join(shortened_dir, 'cover.jpg'))
 
-    def test_metadata_partial_failure_still_records_earlier_targets(self):
-        class FailingCoverSyncClient:
-            def __init__(self):
-                self.cover_calls = 0
+    def test_metadata_parsers_yaml_json_comicinfo_opf(self):
+        album_multi = _make_album(album_id='0422866', multi=True)
+        photo_multi = _make_photo(album=album_multi, photo_id='0422867', sort=2, name='第2话 展开')
+        meta_multi = build_photo_metadata(photo_multi, album=album_multi, downloaded_at='2026-12-21T12:00:00+08:00')
 
-            def download_album_cover(self, album_id, save_path, size=''):
-                self.cover_calls += 1
-                raise RuntimeError('cover download failed')
+        # 1) YAML & JSON 解析与非映射根节点
+        self.assertEqual(parse_metadata_yaml(serialize_metadata_yaml(meta_multi))['album_id'], '0422866')
+        self.assertEqual(parse_metadata_yaml('- a\n- b\n'), {})
+        self.assertEqual(parse_metadata_json(serialize_metadata_json(meta_multi))['album_id'], '0422866')
+        self.assertEqual(parse_metadata_json('[1, 2]'), {})
+        with self.assertRaises(json.JSONDecodeError):
+            parse_metadata_json('{bad json')
 
-        class FailingCoverAsyncClient:
-            def __init__(self):
-                self.cover_calls = 0
-
-            async def download_album_cover(self, album_id, save_path, size='', decode_executor=None):
-                self.cover_calls += 1
-                raise RuntimeError('cover download failed')
-
-        fake_calibre = types.ModuleType('jmcomic_calibre')
-        fake_calibre.__spec__ = importlib.machinery.ModuleSpec('jmcomic_calibre', loader=None)
-        fake_calibre.export_opf = lambda *args, **kwargs: None
-
-        scenarios = (
-            ('missing_calibre', {'jmcomic_calibre': None}, ModuleNotFoundError, 0),
-            ('cover_download_error', {'jmcomic_calibre': fake_calibre}, RuntimeError, 1),
+        # 2) ComicInfo.xml 多章回环解析
+        ci_multi = parse_metadata_comicinfo(serialize_metadata_comicinfo(meta_multi))
+        self.assertEqual(ci_multi['format'], 'comicinfo')
+        self.assertEqual(ci_multi['source'], 'jmcomic')
+        self.assertEqual(ci_multi['album_id'], '0422866')
+        self.assertEqual(ci_multi['name'], '测试漫画: 标题 #1')
+        self.assertEqual(ci_multi['authors'], ['作者A', '作者B'])
+        self.assertEqual(ci_multi['tags'], ['中文', '全彩', 'yes', 'on'])
+        self.assertEqual(ci_multi['actors'], ['角色甲', '角色乙'])
+        self.assertEqual(ci_multi['description'], '第一行简介\n第二行简介')
+        self.assertEqual(ci_multi['pub_date'], '2024-05-01')
+        self.assertEqual(ci_multi['page_count'], 2)
+        self.assertEqual(ci_multi['episodes_count'], 2)
+        self.assertEqual(ci_multi['count'], 2)
+        self.assertEqual(ci_multi['web'], 'https://18comic.vip/album/0422866/')
+        self.assertEqual(
+            ci_multi['photo'],
+            {'photo_id': '0422867', 'index': 2, 'title': '第2话 展开', 'page_count': 2},
         )
-        for scenario, mod_patch, expected_exc, expected_cover_calls in scenarios:
-            with patch.dict(sys.modules, mod_patch):
-                for mode in ('sync', 'async'):
-                    with self.subTest(scenario=scenario, mode=mode), tempfile.TemporaryDirectory() as tmpdir:
-                        option = JmOption.construct({
-                            'dir_rule': {'rule': 'Bd / Pname', 'base_dir': tmpdir},
-                        })
-                        album = _make_album(album_id='640001', multi=False)
-                        photo = _make_photo(album=album, photo_id='640001', sort=1, name='部分失败测试')
-                        if mode == 'sync':
-                            downloader = JmDownloader(option)
-                            downloader.client = FailingCoverSyncClient()
-                        else:
-                            downloader = JmAsyncDownloader(option)
-                            downloader.client = FailingCoverAsyncClient()
-                        photo_dir = _register_downloaded_images(downloader, option, photo)
-                        plugin = MetadataPlugin.build(option)
 
-                        with self.assertRaises(expected_exc):
-                            if mode == 'sync':
-                                plugin.invoke(
-                                    targets=['jms', 'calibre'],
-                                    calibre_include_cover=True,
-                                    album=album,
-                                    photo=photo,
-                                    downloader=downloader,
-                                )
-                            else:
-                                asyncio.run(
-                                    plugin.async_invoke(
-                                        targets=['jms', 'calibre'],
-                                        calibre_include_cover=True,
-                                        album=album,
-                                        photo=photo,
-                                        downloader=downloader,
-                                    )
-                                )
+        # 3) ComicInfo.xml 单章（Series 映射为 works）与异常/空输入
+        album_single = _make_album(album_id='0422866', multi=False)
+        photo_single = _make_photo(album=album_single, photo_id='0422866', sort=1, name='单章')
+        ci_single = parse_metadata_comicinfo(
+            serialize_metadata_comicinfo(build_photo_metadata(photo_single, album=album_single))
+        )
+        self.assertEqual(ci_single['name'], '测试漫画: 标题 #1')
+        self.assertEqual(ci_single['works'], ['原作A'])
+        self.assertEqual(parse_metadata_comicinfo('<Other><Title>x</Title></Other>'), {})
+        with self.assertRaises(ValueError):
+            parse_metadata_comicinfo('<ComicInfo><Title>broken')
 
-                        yaml_path = os.path.abspath(os.path.join(photo_dir, '.meta_jm.yaml'))
-                        self.assertTrue(os.path.isfile(yaml_path))
-                        self.assertIn(yaml_path, downloader.get_metadata_filepaths(photo=photo))
-                        self.assertTrue(downloader.has_written_metadata(photo.photo_id, 'yaml', yaml_path))
-                        self.assertEqual(downloader.client.cover_calls, expected_cover_calls)
+        # 4) metadata.opf Dublin Core 解析与异常输入
+        opf_xml = (
+            '<?xml version="1.0" encoding="utf-8"?>'
+            '<package xmlns="http://www.idpf.org/2007/opf" version="2.0">'
+            '  <metadata xmlns:dc="http://purl.org/dc/elements/1.1/" xmlns:opf="http://www.idpf.org/2007/opf">'
+            '    <dc:identifier opf:scheme="JM">0422866</dc:identifier>'
+            '    <dc:title>OPF 测试标题</dc:title>'
+            '    <dc:creator opf:role="aut">作者A</dc:creator>'
+            '    <dc:creator opf:role="aut">作者B</dc:creator>'
+            '    <dc:subject>中文</dc:subject>'
+            '    <dc:subject>全彩</dc:subject>'
+            '    <dc:description>OPF 简介</dc:description>'
+            '    <dc:date>2024-05-01</dc:date>'
+            '    <dc:source>https://18comic.vip/album/0422866/</dc:source>'
+            '  </metadata>'
+            '</package>'
+        )
+        parsed_opf = parse_metadata_opf(opf_xml)
+        self.assertEqual(parsed_opf['format'], 'opf')
+        self.assertEqual(parsed_opf['source'], 'jmcomic')
+        self.assertEqual(parsed_opf['album_id'], '0422866')
+        self.assertEqual(parsed_opf['name'], 'OPF 测试标题')
+        self.assertEqual(parsed_opf['authors'], ['作者A', '作者B'])
+        self.assertEqual(parsed_opf['tags'], ['中文', '全彩'])
+        self.assertEqual(parsed_opf['description'], 'OPF 简介')
+        self.assertEqual(parsed_opf['pub_date'], '2024-05-01')
+        self.assertEqual(parsed_opf['web'], 'https://18comic.vip/album/0422866/')
+        self.assertEqual(parse_metadata_opf('<package/>'), {})
+        with self.assertRaises(ValueError):
+            parse_metadata_opf('<package><metadata></package>')
+
+    def test_read_toolkit_priority_utf16_and_corrupt_skip(self):
+        with tempfile.TemporaryDirectory() as tmpdir:
+            self.assertEqual(find_metadata_files(tmpdir), [])
+            self.assertIsNone(read_dir_metadata(tmpdir))
+            self.assertEqual(read_metadata_file(os.path.join(tmpdir, 'missing.yml')), {})
+
+            # 写入全部 4 种已知元数据文件，核验优先级与损坏跳过
+            yml_path = os.path.join(tmpdir, 'meta_jm.yml')
+            json_path = os.path.join(tmpdir, 'meta_jm.json')
+            xml_path = os.path.join(tmpdir, 'ComicInfo.xml')
+            opf_path = os.path.join(tmpdir, 'metadata.opf')
+
+            with open(yml_path, 'w', encoding='utf-8') as f:
+                f.write('album_id: "100"\nname: "YAML标题"\nsource: "jmcomic"\n')
+            with open(json_path, 'w', encoding='utf-8') as f:
+                f.write(json.dumps({'album_id': '100', 'name': 'JSON标题', 'source': 'jmcomic'}, ensure_ascii=False))
+
+            # 用带 BOM 的 UTF-16LE 写入 ComicInfo.xml，验证 UTF-16 XML 兼容
+            ci_utf16 = (
+                '<?xml version="1.0" encoding="utf-16"?>'
+                '<ComicInfo><Title>UTF16 标题</Title><Writer>作者UTF16</Writer>'
+                '<Notes>source=jmcomic; album_id=100; photo_id=100</Notes></ComicInfo>'
+            )
+            with open(xml_path, 'wb') as f:
+                f.write(ci_utf16.encode('utf-16'))
+
+            with open(opf_path, 'w', encoding='utf-8') as f:
+                f.write(
+                    '<package xmlns="http://www.idpf.org/2007/opf">'
+                    '<metadata xmlns:dc="http://purl.org/dc/elements/1.1/">'
+                    '<dc:title>OPF标题</dc:title>'
+                    '</metadata></package>'
+                )
+
+            found = find_metadata_files(tmpdir)
+            self.assertEqual(
+                [os.path.basename(p) for p in found],
+                ['meta_jm.yml', 'meta_jm.json', 'ComicInfo.xml', 'metadata.opf'],
+            )
+
+            # 优先级最高：meta_jm.yml
+            top = read_dir_metadata(tmpdir)
+            self.assertEqual(top['format'], 'yaml')
+            self.assertEqual(top['source'], 'jmcomic')
+            self.assertEqual(top['name'], 'YAML标题')
+            self.assertEqual(top['filename'], 'meta_jm.yml')
+            self.assertEqual(top['filepath'], os.path.abspath(yml_path))
+
+            # 损坏 meta_jm.yml 和 meta_jm.json，应自动跳过并落到 UTF-16 ComicInfo.xml
+            with open(yml_path, 'w', encoding='utf-8') as f:
+                f.write(':::invalid: [yaml\n')
+            with open(json_path, 'w', encoding='utf-8') as f:
+                f.write('{broken json')
+            self.assertEqual(read_metadata_file(yml_path), {})
+            self.assertEqual(read_metadata_file(json_path), {})
+
+            fallback = read_dir_metadata(tmpdir)
+            self.assertEqual(fallback['format'], 'comicinfo')
+            self.assertEqual(fallback['name'], 'UTF16 标题')
+            self.assertEqual(fallback['authors'], ['作者UTF16'])
+            self.assertEqual(fallback['filename'], 'ComicInfo.xml')
+
+            # 再损坏 ComicInfo.xml，应继续降级到 metadata.opf
+            with open(xml_path, 'w', encoding='utf-8') as f:
+                f.write('<ComicInfo><broken')
+            fallback_opf = read_dir_metadata(tmpdir)
+            self.assertEqual(fallback_opf['format'], 'opf')
+            self.assertEqual(fallback_opf['name'], 'OPF标题')
+            self.assertEqual(fallback_opf['filename'], 'metadata.opf')
+
+            # 全部损坏时返回 None
+            with open(opf_path, 'w', encoding='utf-8') as f:
+                f.write('<package><broken')
+            self.assertIsNone(read_dir_metadata(tmpdir))
 
 
 if __name__ == '__main__':

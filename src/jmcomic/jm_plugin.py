@@ -678,16 +678,15 @@ class ZipPlugin(JmOptionPlugin):
         zip_dir = JmcomicText.parse_to_abspath(zip_dir)
         mkdir_if_not_exists(zip_dir)
 
-        path_to_delete = []
-        self._meta_to_delete = []
-        self._current_photo = None
+        path_to_delete: list[str] = []
+        meta_to_delete: list[str] = []
         photo_dict = self.get_downloaded_photo(downloader, album, photo)
 
         if level == 'album':
             zip_path = self.decide_filepath(album, None, filename_rule, suffix, zip_dir, dir_rule)
             password, is_random = self.decide_password(encrypt, zip_path)
             with self.open_zip_file(zip_path, encrypt, password, is_random) as f:
-                self.zip_album(album, photo_dict, path_to_delete, f)
+                self.zip_album(album, photo_dict, path_to_delete, f, meta_to_delete=meta_to_delete)
 
             # 归档关闭成功后打印结果
             self.log(f'{album.alias_cn()}压缩成功！'
@@ -695,22 +694,32 @@ class ZipPlugin(JmOptionPlugin):
             downloader.record_export_filepath(album, zip_path)
 
         elif level == 'photo':
-            for photo, image_list in photo_dict.items():
-                self._current_photo = photo
-                zip_path = self.decide_filepath(photo.from_album, photo, filename_rule, suffix, zip_dir, dir_rule)
+            for current_photo, image_list in photo_dict.items():
+                zip_path = self.decide_filepath(
+                    current_photo.from_album, current_photo, filename_rule, suffix, zip_dir, dir_rule
+                )
                 password, is_random = self.decide_password(encrypt, zip_path)
                 with self.open_zip_file(zip_path, encrypt, password, is_random) as f:
-                    self.zip_photo(image_list, path_to_delete, f)
+                    self.zip_photo(
+                        image_list,
+                        path_to_delete,
+                        f,
+                        current_photo=current_photo,
+                        meta_to_delete=meta_to_delete,
+                    )
 
                 # 归档关闭成功后打印结果
-                self.log(f'{photo.alias_cn()}压缩成功！'
-                         f'[{photo}] → [{zip_path}]', 'finish')
-                downloader.record_export_filepath(photo, zip_path)
+                self.log(f'{current_photo.alias_cn()}压缩成功！'
+                         f'[{current_photo}] → [{zip_path}]', 'finish')
+                downloader.record_export_filepath(current_photo, zip_path)
 
         else:
             ExceptionTool.raises(f'Not Implemented Zip Level: {level}')
 
-        self.after_zip(path_to_delete, photo_dict)
+        if meta_to_delete:
+            self.after_zip(path_to_delete, photo_dict, meta_to_delete=meta_to_delete)
+        else:
+            self.after_zip(path_to_delete, photo_dict)
 
     # noinspection PyMethodMayBeStatic
     def get_downloaded_photo(self, downloader, album, photo):
@@ -720,7 +729,14 @@ class ZipPlugin(JmOptionPlugin):
         # after_photo 只处理当前章节，其他章节可能仍在下载
         return {photo: downloader.download_success_dict[photo.from_album][photo]}
 
-    def zip_photo(self, image_list: list, path_to_delete, f):
+    def zip_photo(
+        self,
+        image_list: list,
+        path_to_delete: list[str],
+        f,
+        current_photo: JmPhotoDetail | None = None,
+        meta_to_delete: list[str] | None = None,
+    ):
         """
         压缩photo已下载的图片（及关联元数据文件），使用 after_image 处理后的当前路径。
         """
@@ -732,18 +748,25 @@ class ZipPlugin(JmOptionPlugin):
             f.write(path, os.path.basename(path))
             path_to_delete.append(self.unified_path(os.path.dirname(path)))
 
-        current_photo = getattr(self, '_current_photo', None)
         if current_photo is not None:
             for meta_path in self.get_recorded_metadata_paths(photo=current_photo):
                 f.write(meta_path, os.path.basename(meta_path))
                 path_to_delete.append(self.unified_path(os.path.dirname(meta_path)))
-                self._meta_to_delete.append(meta_path)
+                if meta_to_delete is not None:
+                    meta_to_delete.append(meta_path)
 
     @staticmethod
     def unified_path(f):
         return fix_filepath(f, os.path.isdir(f))
 
-    def zip_album(self, album, photo_dict: dict, path_to_delete, f):
+    def zip_album(
+        self,
+        album,
+        photo_dict: dict,
+        path_to_delete: list[str],
+        f,
+        meta_to_delete: list[str] | None = None,
+    ):
         """
         压缩album已下载的图片（及关联元数据文件），保留包内的章节目录层级。
         """
@@ -768,9 +791,15 @@ class ZipPlugin(JmOptionPlugin):
                 relpath = os.path.basename(meta_path)
             f.write(meta_path, relpath)
             path_to_delete.append(self.unified_path(os.path.dirname(meta_path)))
-            self._meta_to_delete.append(meta_path)
+            if meta_to_delete is not None:
+                meta_to_delete.append(meta_path)
 
-    def after_zip(self, path_to_delete: List[str], photo_dict: dict):
+    def after_zip(
+        self,
+        path_to_delete: list[str],
+        photo_dict: dict,
+        meta_to_delete: list[str] | None = None,
+    ):
         # 归档写入和关闭成功后，删除已压缩的原文件与元数据文件，再清理空目录
         dirs = sorted(set(path_to_delete), reverse=True)
         image_paths = [
@@ -778,7 +807,7 @@ class ZipPlugin(JmOptionPlugin):
             for image_list in photo_dict.values()
             for _, image in image_list
         ]
-        meta_paths = getattr(self, '_meta_to_delete', ())
+        meta_paths = meta_to_delete or ()
         files_to_delete = image_paths + list(dict.fromkeys(meta_paths))
         self.execute_deletion(files_to_delete)
         self.execute_deletion(dirs)
@@ -1943,25 +1972,24 @@ class Img2pdfPlugin(JmOptionPlugin):
         self.execute_deletion(delete_targets)
 
     @staticmethod
-    def _build_pdf_metadata_kwargs(album: Optional[JmAlbumDetail], photo: Optional[JmPhotoDetail]) -> dict:
+    def _build_pdf_metadata_kwargs(album: JmAlbumDetail | None, photo: JmPhotoDetail | None) -> dict:
         album_obj = album if album is not None else (photo.from_album if photo is not None else None)
         detail = album_obj or photo
         if detail is None:
             return {}
         meta_kwargs = {}
-        title = str(getattr(detail, 'name', '') or '').strip()
+        title = str(detail.name or '').strip()
         if title:
             meta_kwargs['title'] = title
-        authors = getattr(album_obj, 'authors', None) if album_obj is not None else None
+        authors = album_obj.authors if album_obj is not None else None
         if authors:
             meta_kwargs['author'] = ', '.join(str(a).strip() for a in authors if str(a).strip())
-        elif photo is not None and getattr(photo, 'author', None):
+        elif photo is not None and photo.author:
             meta_kwargs['author'] = str(photo.author).strip()
-        desc = str(getattr(album_obj, 'description', '') or '').strip() if album_obj is not None else ''
+        desc = str(album_obj.description or '').strip() if album_obj is not None else ''
         if desc:
             meta_kwargs['subject'] = desc
-        tags = getattr(detail, 'tags', None) or []
-        keywords = [str(t).strip() for t in tags if str(t).strip()]
+        keywords = [str(t).strip() for t in (detail.tags or []) if str(t).strip()]
         if keywords:
             meta_kwargs['keywords'] = keywords
         return meta_kwargs
@@ -2638,7 +2666,7 @@ class MetadataPlugin(JmOptionPlugin):
     功能：在章节（photo）图片目录下落盘标准化元数据文件，供 jm-view-server 及第三方阅读器读取。
 
     面向用户的目标（targets）：
-    - jms（默认）：给 jm-view-server 及本地阅读使用（默认 .meta_jm.yaml，可通过 jms_format='json' 切换）
+    - jms（默认）：给 jm-view-server 及本地阅读使用（默认 meta_jm.yml，可通过 jms_format='json' 切换）
     - comicinfo：ComicInfo.xml（Komga / Kavita / Mihon 等漫画阅读器通用）
     - calibre：metadata.opf（复用 jmcomic-calibre）
 
@@ -2658,139 +2686,112 @@ class MetadataPlugin(JmOptionPlugin):
             return (('jmcomic_calibre', 'jmcomic-calibre'),)
         return ()
 
-    def _plan_pending_writes(self, targets, jms_format, album, photo, downloader):
-        from .jm_metadata import (
-            METADATA_TARGET_CALIBRE,
-            METADATA_TARGET_COMICINFO,
-            METADATA_TARGET_JMS,
-            normalize_metadata_targets,
-            resolve_metadata_specs,
-        )
-
-        self.require_param(
-            album is not None or photo is not None,
-            'metadata插件需在after_photo或after_album阶段使用，至少需要photo或album参数',
-        )
-
-        target_list = normalize_metadata_targets(targets)
-        if not target_list:
-            return []
-        specs = resolve_metadata_specs(target_list, jms_format=jms_format)
-        fmt_to_target = {
-            'yaml': METADATA_TARGET_JMS,
-            'json': METADATA_TARGET_JMS,
-            'comicinfo': METADATA_TARGET_COMICINFO,
-            'opf': METADATA_TARGET_CALIBRE,
-        }
-
-        plans = []
-        for target_photo in self._resolve_target_photos(album=album, photo=photo, downloader=downloader):
-            target_dir = self.option.decide_image_save_dir(target_photo, ensure_exists=True)
-            pending_targets = []
-            for fmt, filename in specs:
-                target_path = os.path.abspath(os.path.join(target_dir, filename))
-                if downloader is not None and downloader.has_written_metadata(target_photo.photo_id, fmt, target_path):
-                    continue
-                pending_targets.append(fmt_to_target[fmt])
-            if pending_targets:
-                album_obj = album if album is not None else target_photo.from_album
-                plans.append((target_photo, target_dir, pending_targets, album_obj))
-        return plans
-
     def _on_opf_ignored(self, key, allowed):
         self.log(
             f'metadata[calibre]: 忽略不支持的fields字段 [{key}]，'
             f'仅支持Dublin Core元素: {", ".join(sorted(allowed))}', 'warning'
         )
 
-    def _finalize_entry(
-        self,
-        target_photo: JmPhotoDetail,
-        fmt: str,
-        path: str,
-        downloader,
-    ) -> None:
-        """
-        记录单个已落盘元数据文件并写入日志，确保后续目标失败时已写出的文件仍被追踪。
-        """
-        if downloader is not None:
-            downloader.record_metadata_filepath(target_photo, path)
-            downloader.mark_written_metadata(target_photo.photo_id, fmt, path)
-        self.log(f'已生成元数据文件 [{fmt}] → [{path}]')
-
     def invoke(self,
                targets='jms',
                jms_format='yaml',
                calibre_include_cover=False,
                calibre_fields=None,
-               album: JmAlbumDetail = None,
-               photo: JmPhotoDetail = None,
+               album: JmAlbumDetail | None = None,
+               photo: JmPhotoDetail | None = None,
                downloader=None,
                **kwargs) -> None:
-        from .jm_metadata import write_photo_metadata_entries
+        from .jm_metadata import normalize_metadata_targets, write_photo_metadata_entries
 
-        for target_photo, target_dir, pending_targets, album_obj in self._plan_pending_writes(
-            targets, jms_format, album, photo, downloader
-        ):
-            write_photo_metadata_entries(
+        self.require_param(
+            album is not None or photo is not None,
+            'metadata插件需在after_photo或after_album阶段使用，至少需要photo或album参数',
+        )
+        target_list = normalize_metadata_targets(targets)
+        if not target_list:
+            return
+
+        for target_photo in self._resolve_target_photos(album=album, photo=photo, downloader=downloader):
+            target_dir = self.option.decide_image_save_dir(target_photo, ensure_exists=True)
+            album_obj = album if album is not None else target_photo.from_album
+            written = write_photo_metadata_entries(
                 target_dir=target_dir,
                 photo=target_photo,
                 album=album_obj,
-                targets=pending_targets,
+                targets=target_list,
                 jms_format=jms_format,
                 calibre_include_cover=calibre_include_cover,
                 calibre_fields=calibre_fields,
                 downloader=downloader,
                 on_opf_ignored=self._on_opf_ignored,
                 on_warning=lambda msg: self.log(msg, 'warning'),
-                on_written=lambda fmt, path, tp=target_photo: self._finalize_entry(tp, fmt, path, downloader),
             )
+            for fmt, path in written:
+                if downloader is not None:
+                    downloader.record_metadata_filepath(target_photo, path)
+                self.log(f'已生成元数据文件 [{fmt}] → [{path}]')
 
     async def async_invoke(self,
                            targets='jms',
                            jms_format='yaml',
                            calibre_include_cover=False,
                            calibre_fields=None,
-                           album: JmAlbumDetail = None,
-                           photo: JmPhotoDetail = None,
+                           album: JmAlbumDetail | None = None,
+                           photo: JmPhotoDetail | None = None,
                            downloader=None,
                            **kwargs) -> None:
         import asyncio
-        from .jm_metadata import METADATA_TARGET_CALIBRE, write_photo_metadata_entries
+        from .jm_metadata import (
+            METADATA_TARGET_CALIBRE,
+            normalize_metadata_targets,
+            write_photo_metadata_entries,
+        )
 
-        for target_photo, target_dir, pending_targets, album_obj in self._plan_pending_writes(
-            targets, jms_format, album, photo, downloader
-        ):
-            for target in pending_targets:
-                if (
-                    target == METADATA_TARGET_CALIBRE
-                    and calibre_include_cover
-                    and album_obj is not None
-                    and downloader is not None
-                    and downloader.client is not None
-                ):
-                    # 先校验 jmcomic_calibre 可导入再下载封面，与同步路径保持一致
-                    import jmcomic_calibre  # noqa: F401
-                    cover_path = os.path.join(target_dir, 'cover.jpg')
-                    if not os.path.exists(cover_path):
-                        decode_executor = downloader.get_decode_executor() if isinstance(downloader, JmAsyncDownloader) else None
-                        await downloader.client.download_album_cover(album_obj.id, cover_path, '', decode_executor=decode_executor)
+        self.require_param(
+            album is not None or photo is not None,
+            'metadata插件需在after_photo或after_album阶段使用，至少需要photo或album参数',
+        )
+        target_list = normalize_metadata_targets(targets)
+        if not target_list:
+            return
 
-                await asyncio.to_thread(
-                    write_photo_metadata_entries,
-                    target_dir=target_dir,
-                    photo=target_photo,
-                    album=album_obj,
-                    targets=[target],
-                    jms_format=jms_format,
-                    calibre_include_cover=calibre_include_cover,
-                    calibre_fields=calibre_fields,
-                    downloader=downloader,
-                    download_cover=False,
-                    on_opf_ignored=self._on_opf_ignored,
-                    on_warning=lambda msg: self.log(msg, 'warning'),
-                    on_written=lambda fmt, path, tp=target_photo: self._finalize_entry(tp, fmt, path, downloader),
-                )
+        for target_photo in self._resolve_target_photos(album=album, photo=photo, downloader=downloader):
+            target_dir = self.option.decide_image_save_dir(target_photo, ensure_exists=True)
+            album_obj = album if album is not None else target_photo.from_album
+            if (
+                METADATA_TARGET_CALIBRE in target_list
+                and calibre_include_cover
+                and album_obj is not None
+                and downloader is not None
+                and downloader.client is not None
+            ):
+                # 先校验 jmcomic_calibre 可导入再下载封面，与同步路径保持一致
+                import jmcomic_calibre  # noqa: F401
+                cover_path = os.path.join(target_dir, 'cover.jpg')
+                if not os.path.exists(cover_path):
+                    decode_executor = downloader.get_decode_executor() if isinstance(downloader, JmAsyncDownloader) else None
+                    await downloader.client.download_album_cover(
+                        album_obj.id, cover_path, '', decode_executor=decode_executor
+                    )
+
+            written = await asyncio.to_thread(
+                write_photo_metadata_entries,
+                target_dir=target_dir,
+                photo=target_photo,
+                album=album_obj,
+                targets=target_list,
+                jms_format=jms_format,
+                calibre_include_cover=calibre_include_cover,
+                calibre_fields=calibre_fields,
+                downloader=downloader,
+                download_cover=False,
+                on_opf_ignored=self._on_opf_ignored,
+                on_warning=lambda msg: self.log(msg, 'warning'),
+            )
+            for fmt, path in written:
+                if downloader is not None:
+                    downloader.record_metadata_filepath(target_photo, path)
+                self.log(f'已生成元数据文件 [{fmt}] → [{path}]')
 
     @staticmethod
     def _resolve_target_photos(
