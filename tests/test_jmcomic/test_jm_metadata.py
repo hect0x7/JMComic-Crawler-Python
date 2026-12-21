@@ -1,7 +1,10 @@
 import asyncio
+import importlib.machinery
 import json
 import os
+import sys
 import tempfile
+import types
 import unittest
 import xml.etree.ElementTree as ET
 import zipfile
@@ -10,17 +13,23 @@ from unittest.mock import patch
 from PIL import Image
 
 from jmcomic import (
+    AsyncProgressDownloader,
+    DownloadCoverPlugin,
+    DownloadProgressPlugin,
     Feature,
     Img2pdfPlugin,
     JmAlbumDetail,
     JmAsyncDownloader,
     JmDownloader,
     JmImageDetail,
+    JmModuleConfig,
     JmOption,
     JmPhotoDetail,
+    JmcomicText,
     LongImgPlugin,
     MetadataPlugin,
     PackerUtil,
+    ProgressDownloader,
     ZipPlugin,
     build_photo_metadata,
     jm_task_context,
@@ -359,6 +368,246 @@ class TestJmMetadata(unittest.TestCase):
             PackerUtil.pack({'k': '01234', 'title': '测试'}, p)
             data, _ = PackerUtil.unpack(p)
             self.assertEqual(data, {'k': '01234', 'title': '测试'})
+
+    def test_download_progress_plugin_skips_in_cli_json_mode(self):
+        orig_sync_cls = JmModuleConfig.CLASS_DOWNLOADER
+        orig_async_cls = JmModuleConfig.CLASS_ASYNC_DOWNLOADER
+        try:
+            JmModuleConfig.CLASS_DOWNLOADER = JmDownloader
+            JmModuleConfig.CLASS_ASYNC_DOWNLOADER = JmAsyncDownloader
+
+            # 即使未安装 rich，--json 模式下初始化带 download.progress: true 的 Option 也不应报错或触发 warning
+            with (
+                patch.dict(sys.modules, {'rich': None}),
+                patch.object(DownloadProgressPlugin, 'warning_lib_not_install') as mock_warn,
+                patch.object(ProgressDownloader, 'use') as mock_sync_use,
+                patch.object(AsyncProgressDownloader, 'use') as mock_async_use,
+                jm_task_context(cli_json_mode=True),
+            ):
+                self.assertEqual(DownloadProgressPlugin.required_dependencies_for({}), ())
+                option = JmOption.construct({'download': {'progress': True}})
+                self.assertTrue(option.download.progress)
+
+            mock_warn.assert_not_called()
+            mock_sync_use.assert_not_called()
+            mock_async_use.assert_not_called()
+            self.assertIs(JmModuleConfig.CLASS_DOWNLOADER, JmDownloader)
+            self.assertIs(JmModuleConfig.CLASS_ASYNC_DOWNLOADER, JmAsyncDownloader)
+            self.assertEqual(DownloadProgressPlugin.required_dependencies_for({}), ('rich',))
+        finally:
+            JmModuleConfig.CLASS_DOWNLOADER = orig_sync_cls
+            JmModuleConfig.CLASS_ASYNC_DOWNLOADER = orig_async_cls
+
+    def test_reused_downloader_regenerates_metadata_after_zip_cleanup(self):
+        with tempfile.TemporaryDirectory() as tmpdir:
+            zip_dir = os.path.join(tmpdir, 'zips')
+            option = JmOption.construct({
+                'dir_rule': {'rule': 'Bd / Pname', 'base_dir': tmpdir},
+                'download': {'metadata': True},
+                'plugins': {
+                    'after_album': [{
+                        'plugin': 'zip',
+                        'kwargs': {
+                            'level': 'album',
+                            'zip_dir': zip_dir,
+                            'filename_rule': 'Aid',
+                            'delete_original_file': True,
+                        },
+                    }],
+                },
+            })
+            downloader = JmDownloader(option)
+            album = _make_album(album_id='610001', multi=False)
+            photo = _make_photo(album=album, photo_id='610001', sort=1, name='复用下载器')
+
+            downloader.begin_manifest(album)
+            photo_dir = _register_downloaded_images(downloader, option, photo)
+            yaml_path = os.path.join(photo_dir, '.meta_jm.yaml')
+
+            downloader.after_photo(photo)
+            self.assertTrue(downloader.has_written_metadata(photo.photo_id, 'yaml', yaml_path))
+            downloader.after_album(album)
+            self.assertFalse(os.path.exists(yaml_path))
+            self.assertFalse(downloader.has_written_metadata(photo.photo_id, 'yaml', yaml_path))
+
+            # 复用同一个 downloader 再次落盘，应重新写出被 ZIP 清理掉的元数据文件
+            _register_downloaded_images(downloader, option, photo)
+            downloader.after_photo(photo)
+            self.assertTrue(os.path.isfile(yaml_path))
+            self.assertTrue(downloader.has_written_metadata(photo.photo_id, 'yaml', yaml_path))
+
+    def test_calibre_include_cover_tracks_cover_into_zip_sync_and_async(self):
+        fake_calibre = types.ModuleType('jmcomic_calibre')
+        fake_calibre.__spec__ = importlib.machinery.ModuleSpec('jmcomic_calibre', loader=None)
+
+        def fake_export_opf(album, opf_path, fields=None, include_cover=False, on_ignored=None):
+            cover_tag = '<reference type="cover" href="cover.jpg"/>' if include_cover else ''
+            with open(opf_path, 'w', encoding='utf-8') as f:
+                f.write(f'<package><metadata>{album.title}</metadata>{cover_tag}</package>')
+
+        fake_calibre.export_opf = fake_export_opf
+
+        class FakeSyncClient:
+            def download_album_cover(self, album_id, save_path, size=''):
+                _create_sample_image(save_path)
+
+        class FakeAsyncClient:
+            async def download_album_cover(self, album_id, save_path, size='', decode_executor=None):
+                _create_sample_image(save_path)
+
+        with patch.dict(sys.modules, {'jmcomic_calibre': fake_calibre}):
+            for mode in ('sync', 'async'):
+                with self.subTest(mode=mode), tempfile.TemporaryDirectory() as tmpdir:
+                    zip_dir = os.path.join(tmpdir, 'zips')
+                    option = JmOption.construct({
+                        'dir_rule': {'rule': 'Bd / Atitle / Ptitle', 'base_dir': tmpdir},
+                        'plugins': {
+                            'after_photo': [{
+                                'plugin': 'metadata',
+                                'kwargs': {'targets': ['calibre'], 'calibre_include_cover': True},
+                            }],
+                            'after_album': [{
+                                'plugin': 'zip',
+                                'kwargs': {
+                                    'level': 'album',
+                                    'zip_dir': zip_dir,
+                                    'filename_rule': 'Aid',
+                                    'delete_original_file': True,
+                                },
+                            }],
+                        },
+                    })
+                    album = _make_album(album_id='620001', multi=False)
+                    photo = _make_photo(album=album, photo_id='620001', sort=1, name='封面测试')
+
+                    if mode == 'sync':
+                        downloader = JmDownloader(option)
+                        downloader.client = FakeSyncClient()
+                    else:
+                        downloader = JmAsyncDownloader(option)
+                        downloader.client = FakeAsyncClient()
+
+                    downloader.begin_manifest(album)
+                    photo_dir = _register_downloaded_images(downloader, option, photo)
+
+                    if mode == 'sync':
+                        downloader.after_photo(photo)
+                    else:
+                        asyncio.run(downloader.after_photo(photo))
+
+                    cover_path = os.path.abspath(os.path.join(photo_dir, 'cover.jpg'))
+                    opf_path = os.path.abspath(os.path.join(photo_dir, 'metadata.opf'))
+                    self.assertTrue(os.path.isfile(cover_path))
+                    self.assertTrue(os.path.isfile(opf_path))
+
+                    tracked = downloader.get_metadata_filepaths(photo=photo)
+                    self.assertEqual(set(tracked), {cover_path, opf_path})
+                    self.assertEqual(len(tracked), 2)
+                    # cover.jpg 不应混入正文图片页列表
+                    image_paths = [img.save_path for _, img in downloader.download_success_dict[album][photo]]
+                    self.assertNotIn(cover_path, image_paths)
+
+                    if mode == 'sync':
+                        downloader.after_album(album)
+                    else:
+                        asyncio.run(downloader.after_album(album))
+
+                    zip_path = os.path.join(zip_dir, '620001.zip')
+                    self.assertTrue(os.path.isfile(zip_path))
+                    with zipfile.ZipFile(zip_path, 'r') as zf:
+                        names = set(zf.namelist())
+                        self.assertTrue(any(n.endswith('metadata.opf') for n in names), names)
+                        self.assertTrue(any(n.endswith('cover.jpg') for n in names), names)
+                        self.assertTrue(any(n.endswith('00001.jpg') for n in names), names)
+                    self.assertFalse(os.path.exists(photo_dir))
+
+    def test_download_cover_plugin_uses_shortened_dir_from_try_mkdir(self):
+        with tempfile.TemporaryDirectory() as tmpdir:
+            option = JmOption.construct({
+                'dir_rule': {'rule': 'Bd / Atitle', 'base_dir': tmpdir},
+            })
+            plugin = DownloadCoverPlugin.build(option)
+            album = _make_album(album_id='630001', multi=False)
+            shortened_dir = os.path.join(tmpdir, 'short_dir')
+
+            def fake_try_mkdir(_target_dir: str) -> str:
+                os.makedirs(shortened_dir, exist_ok=True)
+                return shortened_dir
+
+            with patch.object(JmcomicText, 'try_mkdir', side_effect=fake_try_mkdir) as mock_mkdir:
+                save_path = plugin._resolve_cover_save_path(album, None, None)
+
+            mock_mkdir.assert_called_once()
+            self.assertEqual(save_path, os.path.join(shortened_dir, 'cover.jpg'))
+
+    def test_metadata_partial_failure_still_records_earlier_targets(self):
+        class FailingCoverSyncClient:
+            def __init__(self):
+                self.cover_calls = 0
+
+            def download_album_cover(self, album_id, save_path, size=''):
+                self.cover_calls += 1
+                raise RuntimeError('cover download failed')
+
+        class FailingCoverAsyncClient:
+            def __init__(self):
+                self.cover_calls = 0
+
+            async def download_album_cover(self, album_id, save_path, size='', decode_executor=None):
+                self.cover_calls += 1
+                raise RuntimeError('cover download failed')
+
+        fake_calibre = types.ModuleType('jmcomic_calibre')
+        fake_calibre.__spec__ = importlib.machinery.ModuleSpec('jmcomic_calibre', loader=None)
+        fake_calibre.export_opf = lambda *args, **kwargs: None
+
+        scenarios = (
+            ('missing_calibre', {'jmcomic_calibre': None}, ModuleNotFoundError, 0),
+            ('cover_download_error', {'jmcomic_calibre': fake_calibre}, RuntimeError, 1),
+        )
+        for scenario, mod_patch, expected_exc, expected_cover_calls in scenarios:
+            with patch.dict(sys.modules, mod_patch):
+                for mode in ('sync', 'async'):
+                    with self.subTest(scenario=scenario, mode=mode), tempfile.TemporaryDirectory() as tmpdir:
+                        option = JmOption.construct({
+                            'dir_rule': {'rule': 'Bd / Pname', 'base_dir': tmpdir},
+                        })
+                        album = _make_album(album_id='640001', multi=False)
+                        photo = _make_photo(album=album, photo_id='640001', sort=1, name='部分失败测试')
+                        if mode == 'sync':
+                            downloader = JmDownloader(option)
+                            downloader.client = FailingCoverSyncClient()
+                        else:
+                            downloader = JmAsyncDownloader(option)
+                            downloader.client = FailingCoverAsyncClient()
+                        photo_dir = _register_downloaded_images(downloader, option, photo)
+                        plugin = MetadataPlugin.build(option)
+
+                        with self.assertRaises(expected_exc):
+                            if mode == 'sync':
+                                plugin.invoke(
+                                    targets=['jms', 'calibre'],
+                                    calibre_include_cover=True,
+                                    album=album,
+                                    photo=photo,
+                                    downloader=downloader,
+                                )
+                            else:
+                                asyncio.run(
+                                    plugin.async_invoke(
+                                        targets=['jms', 'calibre'],
+                                        calibre_include_cover=True,
+                                        album=album,
+                                        photo=photo,
+                                        downloader=downloader,
+                                    )
+                                )
+
+                        yaml_path = os.path.abspath(os.path.join(photo_dir, '.meta_jm.yaml'))
+                        self.assertTrue(os.path.isfile(yaml_path))
+                        self.assertIn(yaml_path, downloader.get_metadata_filepaths(photo=photo))
+                        self.assertTrue(downloader.has_written_metadata(photo.photo_id, 'yaml', yaml_path))
+                        self.assertEqual(downloader.client.cover_calls, expected_cover_calls)
 
 
 if __name__ == '__main__':

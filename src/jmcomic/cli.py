@@ -261,11 +261,13 @@ class JmcomicUI:
         from .jm_task_context import jm_task_context
         # 通过任务上下文向 download_progress 插件透传 CLI 状态：
         # - cli_no_progress：用于提示 --no-progress 与配置中已启用插件的冲突；
+        # - cli_json_mode：--json 模式下禁止 download_progress 接管终端或替换下载器；
         # - progress_banner_state：暂存顶部提示面板的打印回调与补充提示，待完成插件启用和
         #   不可写目录回退检查后，统一输出到同一个顶部面板中，避免提示散落在面板外。
         banner_state = {'printer': None, 'extra_lines': []}
         with jm_task_context(
             cli_no_progress=not self.progress_enabled,
+            cli_json_mode=self.json_output,
             progress_banner_state=banner_state,
         ):
             if self.option_path is not None:
@@ -459,7 +461,7 @@ class JmcomicUI:
 
     @staticmethod
     def option_has_download_progress(option):
-        plugin_list = option.plugins.get('after_init', []) or []
+        plugin_list = option.get_effective_plugins('after_init')
         return any(plugin.get('plugin') == 'download_progress' for plugin in plugin_list)
 
     def run(self, option):

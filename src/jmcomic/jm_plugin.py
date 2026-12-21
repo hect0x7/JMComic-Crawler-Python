@@ -1398,8 +1398,16 @@ class DownloadProgressPlugin(JmOptionPlugin):
         )
 
     @classmethod
+    def required_dependencies_for(cls, kwargs: dict) -> tuple:
+        if JTC.get_context_value('cli_json_mode'):
+            return ()
+        return cls.plugin_dependencies
+
+    @classmethod
     def build(cls, option):
         plugin = cls(option)
+        if JTC.get_context_value('cli_json_mode'):
+            return plugin
         try:
             import rich
         except ImportError:
@@ -1541,6 +1549,8 @@ class DownloadProgressPlugin(JmOptionPlugin):
                log_dir=None,
                enable_log_file=True,
                ):
+        if JTC.get_context_value('cli_json_mode'):
+            return
         self.require_param(
             isinstance(terminal_log_lines, int)
             and not isinstance(terminal_log_lines, bool)
@@ -2462,7 +2472,7 @@ class DownloadCoverPlugin(JmOptionPlugin):
             else:
                 target_dir = self.option.dir_rule.base_dir
 
-        JmcomicText.try_mkdir(target_dir)
+        target_dir = JmcomicText.try_mkdir(target_dir)
         return os.path.join(target_dir, 'cover.jpg')
 
     def invoke(self,
@@ -2693,12 +2703,20 @@ class MetadataPlugin(JmOptionPlugin):
             f'仅支持Dublin Core元素: {", ".join(sorted(allowed))}', 'warning'
         )
 
-    def _finalize_written(self, target_photo, written_entries, downloader):
-        for fmt, path in written_entries:
-            if downloader is not None:
-                downloader.record_metadata_filepath(target_photo, path)
-                downloader.mark_written_metadata(target_photo.photo_id, fmt, path)
-            self.log(f'已生成元数据文件 [{fmt}] → [{path}]')
+    def _finalize_entry(
+        self,
+        target_photo: JmPhotoDetail,
+        fmt: str,
+        path: str,
+        downloader,
+    ) -> None:
+        """
+        记录单个已落盘元数据文件并写入日志，确保后续目标失败时已写出的文件仍被追踪。
+        """
+        if downloader is not None:
+            downloader.record_metadata_filepath(target_photo, path)
+            downloader.mark_written_metadata(target_photo.photo_id, fmt, path)
+        self.log(f'已生成元数据文件 [{fmt}] → [{path}]')
 
     def invoke(self,
                targets='jms',
@@ -2714,7 +2732,7 @@ class MetadataPlugin(JmOptionPlugin):
         for target_photo, target_dir, pending_targets, album_obj in self._plan_pending_writes(
             targets, jms_format, album, photo, downloader
         ):
-            written_entries = write_photo_metadata_entries(
+            write_photo_metadata_entries(
                 target_dir=target_dir,
                 photo=target_photo,
                 album=album_obj,
@@ -2725,8 +2743,8 @@ class MetadataPlugin(JmOptionPlugin):
                 downloader=downloader,
                 on_opf_ignored=self._on_opf_ignored,
                 on_warning=lambda msg: self.log(msg, 'warning'),
+                on_written=lambda fmt, path, tp=target_photo: self._finalize_entry(tp, fmt, path, downloader),
             )
-            self._finalize_written(target_photo, written_entries, downloader)
 
     async def async_invoke(self,
                            targets='jms',
@@ -2743,33 +2761,36 @@ class MetadataPlugin(JmOptionPlugin):
         for target_photo, target_dir, pending_targets, album_obj in self._plan_pending_writes(
             targets, jms_format, album, photo, downloader
         ):
-            if (
-                METADATA_TARGET_CALIBRE in pending_targets
-                and calibre_include_cover
-                and album_obj is not None
-                and downloader is not None
-                and downloader.client is not None
-            ):
-                cover_path = os.path.join(target_dir, 'cover.jpg')
-                if not os.path.exists(cover_path):
-                    decode_executor = downloader.get_decode_executor() if isinstance(downloader, JmAsyncDownloader) else None
-                    await downloader.client.download_album_cover(album_obj.id, cover_path, '', decode_executor=decode_executor)
+            for target in pending_targets:
+                if (
+                    target == METADATA_TARGET_CALIBRE
+                    and calibre_include_cover
+                    and album_obj is not None
+                    and downloader is not None
+                    and downloader.client is not None
+                ):
+                    # 先校验 jmcomic_calibre 可导入再下载封面，与同步路径保持一致
+                    import jmcomic_calibre  # noqa: F401
+                    cover_path = os.path.join(target_dir, 'cover.jpg')
+                    if not os.path.exists(cover_path):
+                        decode_executor = downloader.get_decode_executor() if isinstance(downloader, JmAsyncDownloader) else None
+                        await downloader.client.download_album_cover(album_obj.id, cover_path, '', decode_executor=decode_executor)
 
-            written_entries = await asyncio.to_thread(
-                write_photo_metadata_entries,
-                target_dir=target_dir,
-                photo=target_photo,
-                album=album_obj,
-                targets=pending_targets,
-                jms_format=jms_format,
-                calibre_include_cover=calibre_include_cover,
-                calibre_fields=calibre_fields,
-                downloader=downloader,
-                download_cover=False,
-                on_opf_ignored=self._on_opf_ignored,
-                on_warning=lambda msg: self.log(msg, 'warning'),
-            )
-            self._finalize_written(target_photo, written_entries, downloader)
+                await asyncio.to_thread(
+                    write_photo_metadata_entries,
+                    target_dir=target_dir,
+                    photo=target_photo,
+                    album=album_obj,
+                    targets=[target],
+                    jms_format=jms_format,
+                    calibre_include_cover=calibre_include_cover,
+                    calibre_fields=calibre_fields,
+                    downloader=downloader,
+                    download_cover=False,
+                    on_opf_ignored=self._on_opf_ignored,
+                    on_warning=lambda msg: self.log(msg, 'warning'),
+                    on_written=lambda fmt, path, tp=target_photo: self._finalize_entry(tp, fmt, path, downloader),
+                )
 
     @staticmethod
     def _resolve_target_photos(

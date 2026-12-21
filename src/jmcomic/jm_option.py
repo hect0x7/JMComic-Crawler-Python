@@ -271,6 +271,7 @@ class JmOption:
 
         remaining = []
         absorbed = False
+        legacy_replace: dict[str, str] = {}
         for pinfo in raw_after_init:
             if not isinstance(pinfo, dict):
                 remaining.append(pinfo)
@@ -281,10 +282,7 @@ class JmOption:
             if key == 'replace_path_string' and isinstance(kwargs, dict):
                 rep = kwargs.get('replace')
                 if isinstance(rep, dict) and rep:
-                    merged = dict(rep)
-                    if self.dir_rule.replace:
-                        merged.update(self.dir_rule.replace)
-                    self.dir_rule.replace = merged
+                    legacy_replace.update(rep)
                 absorbed = True
                 continue
 
@@ -296,6 +294,11 @@ class JmOption:
                 continue
 
             remaining.append(pinfo)
+
+        if legacy_replace:
+            if self.dir_rule.replace:
+                legacy_replace.update(self.dir_rule.replace)
+            self.dir_rule.replace = legacy_replace
 
         if absorbed:
             if remaining:
@@ -416,7 +419,7 @@ class JmOption:
 
     def decide_download_cache(self, image: JmImageDetail) -> bool:
         allowed = self.download.image.get('allowed_suffix', None)
-        if allowed:
+        if allowed is not None:
             allowed_suffix_set = {fix_suffix(suffix) for suffix in allowed}
             if image.img_file_suffix not in allowed_suffix_set:
                 jm_log(
@@ -562,17 +565,19 @@ class JmOption:
                            '[zip 插件迁移] level 参数已过时，你可以直接删除该参数，不会有任何影响')
                     i += 1
 
-    def deconstruct(self) -> Dict:
+    def deconstruct(self) -> dict:
+        dir_rule_dict = {
+            'rule': self.dir_rule.rule_dsl,
+            'base_dir': self.dir_rule.base_dir,
+            'normalize_zh': self.dir_rule.normalize_zh,
+        }
+        if self.dir_rule.replace is not None:
+            dir_rule_dict['replace'] = self.dir_rule.replace
         return {
             'version': JmModuleConfig.JM_OPTION_VER,
             'log': JmModuleConfig.FLAG_ENABLE_JM_LOG,
             'auth': self.deconstruct_auth(),
-            'dir_rule': {
-                'rule': self.dir_rule.rule_dsl,
-                'base_dir': self.dir_rule.base_dir,
-                'normalize_zh': self.dir_rule.normalize_zh,
-                'replace': self.dir_rule.replace,
-            },
+            'dir_rule': dir_rule_dict,
             'download': self.download.src_dict,
             'client': self.client.src_dict,
             'plugins': self.plugins.src_dict

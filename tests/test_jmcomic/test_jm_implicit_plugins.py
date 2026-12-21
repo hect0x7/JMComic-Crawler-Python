@@ -358,6 +358,87 @@ class TestJmImplicitPluginsAndInlineRules(unittest.TestCase):
             self.assertEqual(os.path.basename(saved[0][1]), 'cover.jpg')
             self.assertEqual(os.path.basename(saved[1][1]), 'cover.jpg')
 
+    def test_legacy_replace_path_string_multi_entry_order_and_explicit_precedence(self):
+        album, _ = _make_album_and_photo(album_id='201', album_title='A_X')
+        with tempfile.TemporaryDirectory() as tmp:
+            # 1) 多条旧 replace_path_string 必须保持原始先后顺序：A->B 后再 B->C，同 key 后者覆盖前者
+            opt = JmOption.construct({
+                'dir_rule': {'rule': 'Bd / Atitle', 'base_dir': tmp},
+                'plugins': {
+                    'after_init': [
+                        {'plugin': 'replace_path_string', 'kwargs': {'replace': {'A': 'B', 'X': '1'}}},
+                        {'plugin': 'replace_path_string', 'kwargs': {'replace': {'B': 'C', 'X': '2'}}},
+                    ],
+                },
+            })
+            self.assertEqual(opt.dir_rule.replace, {'A': 'B', 'X': '2', 'B': 'C'})
+            self.assertEqual(list(opt.dir_rule.replace.keys()), ['A', 'X', 'B'])
+            self.assertEqual(os.path.basename(opt.dir_rule.decide_album_root_dir(album)), 'C_2')
+            self.assertNotIn('after_init', opt.plugins.src_dict)
+
+            # 2) 显式 dir_rule.replace 覆盖旧插件冲突键，同时保留旧插件链式替换顺序
+            opt_explicit = JmOption.construct({
+                'dir_rule': {'rule': 'Bd / Atitle', 'base_dir': tmp, 'replace': {'X': 'OVERRIDE', 'C': 'D'}},
+                'plugins': {
+                    'after_init': [
+                        {'plugin': 'replace_path_string', 'kwargs': {'replace': {'A': 'B', 'X': '1'}}},
+                        {'plugin': 'replace_path_string', 'kwargs': {'replace': {'B': 'C', 'X': '2'}}},
+                    ],
+                },
+            })
+            self.assertEqual(opt_explicit.dir_rule.replace, {'A': 'B', 'X': 'OVERRIDE', 'B': 'C', 'C': 'D'})
+            self.assertEqual(list(opt_explicit.dir_rule.replace.keys()), ['A', 'X', 'B', 'C'])
+            self.assertEqual(os.path.basename(opt_explicit.dir_rule.decide_album_root_dir(album)), 'D_OVERRIDE')
+
+    def test_empty_allowed_suffix_skips_all_images(self):
+        _, photo = _make_album_and_photo()
+        with tempfile.TemporaryDirectory() as tmp:
+            configs = [
+                {
+                    'dir_rule': {'rule': 'Bd / Pname', 'base_dir': tmp},
+                    'download': {'image': {'allowed_suffix': []}},
+                },
+                {
+                    'dir_rule': {'rule': 'Bd / Pname', 'base_dir': tmp},
+                    'plugins': {
+                        'after_init': [{
+                            'plugin': 'image_suffix_filter',
+                            'kwargs': {'allowed_orig_suffix': []},
+                        }],
+                    },
+                },
+            ]
+            for cfg in configs:
+                opt = JmOption.construct(cfg)
+                self.assertEqual(opt.download.image.allowed_suffix, [])
+                img_webp = JmImageDetail(
+                    aid=photo.photo_id, scramble_id='220980',
+                    img_url='https://example.com/00001.webp',
+                    img_file_name='00001', img_file_suffix='.webp', from_photo=photo,
+                )
+                img_gif = JmImageDetail(
+                    aid=photo.photo_id, scramble_id='220980',
+                    img_url='https://example.com/00002.gif',
+                    img_file_name='00002', img_file_suffix='.gif', from_photo=photo,
+                )
+                opt.decide_download_cache(img_webp)
+                opt.decide_download_cache(img_gif)
+                self.assertTrue(img_webp.skip)
+                self.assertTrue(img_gif.skip)
+
+    def test_deconstruct_omits_dir_rule_replace_when_none(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            opt_default = JmOption.construct({
+                'dir_rule': {'rule': 'Bd / Pname', 'base_dir': tmp},
+            })
+            self.assertIsNone(opt_default.dir_rule.replace)
+            self.assertNotIn('replace', opt_default.deconstruct()['dir_rule'])
+
+            opt_with_replace = JmOption.construct({
+                'dir_rule': {'rule': 'Bd / Pname', 'base_dir': tmp, 'replace': {'foo': 'bar'}},
+            })
+            self.assertEqual(opt_with_replace.deconstruct()['dir_rule']['replace'], {'foo': 'bar'})
+
 
 if __name__ == '__main__':
     unittest.main()

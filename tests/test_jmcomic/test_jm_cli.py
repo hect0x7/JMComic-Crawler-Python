@@ -65,7 +65,7 @@ class Test_Cli(JmTestConfigurable):
 
     def test_jmcomic_enable_download_progress(self):
         ui = JmcomicUI()
-        option = SimpleNamespace(plugins={})
+        option = JmOption.default()
         plugin = MagicMock()
 
         with patch('jmcomic.cli.importlib.util.find_spec', return_value=object()), \
@@ -77,14 +77,19 @@ class Test_Cli(JmTestConfigurable):
 
     def test_jmcomic_does_not_enable_progress_twice(self):
         ui = JmcomicUI()
-        option = SimpleNamespace(plugins={
-            'after_init': [{'plugin': 'download_progress'}]
-        })
-
-        with patch('jmcomic.jm_plugin.DownloadProgressPlugin.build') as build:
-            ui.enable_download_progress(option)
-
-        build.assert_not_called()
+        cases = [
+            ('explicit_plugin', {'plugins': {'after_init': [{'plugin': 'download_progress'}]}}),
+            ('implicit_download_progress', {'download': {'progress': True}}),
+        ]
+        for label, cfg in cases:
+            with self.subTest(case=label), \
+                    patch('jmcomic.jm_plugin.DownloadProgressPlugin.check_plugin_dependency'), \
+                    patch('jmcomic.jm_plugin.DownloadProgressPlugin.invoke'):
+                option = JmOption.construct(cfg)
+                self.assertTrue(JmcomicUI.option_has_download_progress(option))
+                with patch('jmcomic.jm_plugin.DownloadProgressPlugin.build') as build:
+                    ui.enable_download_progress(option)
+                build.assert_not_called()
 
     def test_jmcomic_fallback_base_dir(self):
         ui = JmcomicUI()
@@ -489,6 +494,30 @@ class Test_Cli(JmTestConfigurable):
             payload = json.loads(mock_out.getvalue())
             self.assertTrue(payload['ok'])
             self.assertEqual(os.path.abspath('custom.yml'), payload['option'])
+
+    def test_jmcomic_load_option_passes_cli_json_mode(self):
+        with TemporaryDirectory() as temp_dir:
+            for json_output in (False, True):
+                observed: list[bool | None] = []
+                option = JmOption.default()
+                option.dir_rule.base_dir = temp_dir
+
+                def fake_default(_opt=option, _obs=observed):
+                    _obs.append(JTC.get_context_value('cli_json_mode'))
+                    return _opt
+
+                ui = JmcomicUI()
+                ui.json_output = json_output
+                ui.progress_enabled = False
+                prev_log_flag = JmModuleConfig.FLAG_ENABLE_JM_LOG
+                try:
+                    with self.subTest(json_output=json_output), \
+                            patch('jmcomic.api.JmOption.default', side_effect=fake_default):
+                        loaded = ui._load_option_and_prepare()
+                    self.assertIs(loaded, option)
+                    self.assertEqual([json_output], observed)
+                finally:
+                    JmModuleConfig.FLAG_ENABLE_JM_LOG = prev_log_flag
 
     def test_jmcomic_subprocess_json_and_exit_codes(self):
         env = os.environ.copy()

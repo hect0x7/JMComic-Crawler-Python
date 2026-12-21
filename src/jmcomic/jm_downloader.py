@@ -333,7 +333,7 @@ class BaseDownloader(DownloadCallback):
 
     def has_written_metadata(self, photo_id: str, fmt: str, filepath: str) -> bool:
         key = (str(photo_id), str(fmt).lower(), os.path.normcase(os.path.abspath(filepath)))
-        return key in self._written_metadata_keys
+        return key in self._written_metadata_keys and os.path.isfile(filepath)
 
     def mark_written_metadata(self, photo_id: str, fmt: str, filepath: str) -> None:
         key = (str(photo_id), str(fmt).lower(), os.path.normcase(os.path.abspath(filepath)))

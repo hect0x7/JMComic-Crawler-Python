@@ -14,6 +14,7 @@ import os
 import tempfile
 import threading
 import xml.etree.ElementTree as ET
+from collections.abc import Callable
 from typing import Any
 
 _METADATA_WRITE_LOCK = threading.Lock()
@@ -421,6 +422,7 @@ def write_photo_metadata_entries(
     download_cover: bool = True,
     on_opf_ignored=None,
     on_warning=None,
+    on_written: Callable[[str, str], None] | None = None,
 ) -> list[tuple[str, str]]:
     """
     将指定目标的元数据写入 photo 所在目录，返回实际写出的 (format, abs_filepath) 列表。
@@ -444,11 +446,15 @@ def write_photo_metadata_entries(
                 data = merge_same_dir_photo_metadata(existing, base_meta)
                 atomic_write_text(filepath, serializer(data))
             written.append((fmt, filepath))
+            if on_written is not None:
+                on_written(fmt, filepath)
 
         elif fmt == METADATA_FORMAT_COMICINFO:
             with _METADATA_WRITE_LOCK:
                 atomic_write_text(filepath, serialize_metadata_comicinfo(base_meta))
             written.append((fmt, filepath))
+            if on_written is not None:
+                on_written(fmt, filepath)
 
         elif fmt == METADATA_FORMAT_OPF:
             if album_obj is None:
@@ -457,8 +463,8 @@ def write_photo_metadata_entries(
                 continue
             import jmcomic_calibre
             include_cover = bool(calibre_include_cover)
+            cover_path = os.path.join(os.path.dirname(filepath), 'cover.jpg')
             if download_cover and include_cover and downloader is not None and downloader.client is not None:
-                cover_path = os.path.join(os.path.dirname(filepath), 'cover.jpg')
                 if not os.path.exists(cover_path):
                     downloader.client.download_album_cover(album_obj.id, cover_path, '')
             with _METADATA_WRITE_LOCK:
@@ -469,7 +475,11 @@ def write_photo_metadata_entries(
                     include_cover=include_cover,
                     on_ignored=on_opf_ignored,
                 )
+            if include_cover and downloader is not None and os.path.isfile(cover_path):
+                downloader.record_metadata_filepath(photo, cover_path)
             written.append((fmt, filepath))
+            if on_written is not None:
+                on_written(fmt, filepath)
 
     return written
 
