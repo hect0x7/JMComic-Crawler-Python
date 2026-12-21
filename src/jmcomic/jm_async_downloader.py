@@ -277,18 +277,28 @@ class JmAsyncDownloader(BaseDownloader):
         if len(self._feature_list) == 0:
             return
         from .jm_feature import PluginFeature
+        download_type = self._require_feature_context()
         # 保持与 sync 一致的执行顺序：元数据导出 Feature 优先于其他导出 Feature
         ordered = sorted(
             self._feature_list,
             key=lambda feat: 0 if getattr(feat, 'plugin_key', None) == 'metadata' else 1,
         )
         for feature in ordered:
+            self.raise_if_cancelled()
             if not feature.should_invoke(when):
                 continue
-            if isinstance(feature, PluginFeature):
-                await feature.async_invoke(self.option, when, **kwargs)
-            else:
-                await asyncio.to_thread(feature.invoke, self.option, when, **kwargs)
+            try:
+                if isinstance(feature, PluginFeature):
+                    await feature.async_invoke(self.option, when=when, **kwargs)
+                else:
+                    await asyncio.to_thread(feature.invoke, self.option, when=when, **kwargs)
+            except DownloadCancelledException:
+                raise
+            except Exception as e:
+                jm_log('downloader.feature.exception',
+                       f'Feature执行失败: [{feature}], 下载类型: [{download_type}], 异常: [{e}]',
+                       e)
+        self.raise_if_cancelled()
 
     async def before_album(self, album: JmAlbumDetail):
         self.raise_if_cancelled()
