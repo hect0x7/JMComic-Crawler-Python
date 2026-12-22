@@ -52,9 +52,12 @@ METADATA_READ_PRIORITY: tuple[str, ...] = (
 
 KNOWN_METADATA_FILENAMES = frozenset(DEFAULT_METADATA_FILENAME_MAP.values())
 
-_XML_ENCODING_RE = re.compile(r'encoding\s*=\s*["\']([^"\']+)["\']', re.IGNORECASE)
+# 仅匹配文档头部 XML 声明内的 encoding 属性，避免误命中正文中的 encoding="..."
+_XML_ENCODING_RE = re.compile(r'^\s*<\?xml\b[^?]*?\bencoding\s*=\s*["\']([^"\']+)["\']', re.IGNORECASE)
 _XML_DECL_ENCODING_RE = re.compile(r'^(<\?xml\b[^?]*?)\bencoding\s*=\s*["\'][^"\']+["\']', re.IGNORECASE)
 _WEB_ALBUM_ID_RE = re.compile(r'/album/(\d+)')
+# 匹配 Calibre/OPF 中带 jmcomic: 或 jm: 前缀的 identifier 值
+_OPF_JM_PREFIX_RE = re.compile(r'^(?:jmcomic|jm)\s*:\s*', re.IGNORECASE)
 
 
 def get_yaml_safe_loader():
@@ -513,10 +516,13 @@ def parse_metadata_opf(text: str) -> dict[str, Any]:
                 if _local_xml_tag(attr_k).lower() == 'scheme':
                     scheme = str(attr_v or '').strip().lower()
                     break
-            if scheme in ('jm', 'jmcomic', 'album_id', 'jm_id'):
+            prefixed_match = _OPF_JM_PREFIX_RE.match(val)
+            if scheme in ('jm', 'jmcomic', 'album_id', 'jm_id') or prefixed_match:
                 has_jm_scheme = True
                 if not album_id:
-                    album_id = val
+                    candidate = val[prefixed_match.end():].strip() if prefixed_match else val
+                    if candidate:
+                        album_id = candidate
             elif val.startswith(('http://', 'https://')):
                 if not web:
                     web = val

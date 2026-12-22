@@ -587,6 +587,26 @@ class TestJmMetadata(unittest.TestCase):
         self.assertEqual(parsed_opf['description'], 'OPF 简介')
         self.assertEqual(parsed_opf['pub_date'], '2024-05-01')
         self.assertEqual(parsed_opf['web'], 'https://18comic.vip/album/0422866/')
+        # 带 jmcomic: 前缀的 identifier（无论是否带 opf:scheme）均应剥离前缀还原纯车号
+        opf_prefixed = (
+            '<package xmlns="http://www.idpf.org/2007/opf">'
+            '<metadata xmlns:dc="http://purl.org/dc/elements/1.1/" xmlns:opf="http://www.idpf.org/2007/opf">'
+            '<dc:identifier opf:scheme="JMCOMIC">jmcomic:0422866</dc:identifier>'
+            '<dc:title>前缀测试</dc:title>'
+            '</metadata></package>'
+        )
+        parsed_prefixed = parse_metadata_opf(opf_prefixed)
+        self.assertEqual(parsed_prefixed['album_id'], '0422866')
+        self.assertEqual(parsed_prefixed['source'], 'jmcomic')
+        opf_plain_prefixed = (
+            '<package xmlns="http://www.idpf.org/2007/opf">'
+            '<metadata xmlns:dc="http://purl.org/dc/elements/1.1/">'
+            '<dc:identifier>jmcomic:0422866</dc:identifier>'
+            '</metadata></package>'
+        )
+        parsed_plain_prefixed = parse_metadata_opf(opf_plain_prefixed)
+        self.assertEqual(parsed_plain_prefixed['album_id'], '0422866')
+        self.assertEqual(parsed_plain_prefixed['source'], 'jmcomic')
         self.assertEqual(parse_metadata_opf('<package/>'), {})
         with self.assertRaises(ValueError):
             parse_metadata_opf('<package><metadata></package>')
@@ -665,6 +685,16 @@ class TestJmMetadata(unittest.TestCase):
             with open(opf_path, 'w', encoding='utf-8') as f:
                 f.write('<package><broken')
             self.assertIsNone(read_dir_metadata(tmpdir))
+
+            # 无 <?xml ...?> 声明但正文包含 encoding="..." 的 ComicInfo.xml 仍按 UTF-8 正常解码
+            xml_body_enc_path = os.path.join(tmpdir, 'body_encoding.xml')
+            with open(xml_body_enc_path, 'wb') as f:
+                f.write(
+                    '<ComicInfo><Title>中文 encoding="not-a-real-charset"</Title></ComicInfo>'.encode('utf-8')
+                )
+            parsed_body_enc = read_metadata_file(xml_body_enc_path)
+            self.assertEqual(parsed_body_enc['format'], 'comicinfo')
+            self.assertEqual(parsed_body_enc['name'], '中文 encoding="not-a-real-charset"')
 
 
 if __name__ == '__main__':
