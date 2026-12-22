@@ -615,15 +615,14 @@ def serialize_metadata_comicinfo(data: dict[str, Any]) -> str:
     photo_id = str(photo.get('photo_id') or '')
     if album_id:
         add_text('Web', f'https://18comic.vip/album/{album_id}/')
-    notes_parts = [f'source=jmcomic']
+    notes_parts = ['source=jmcomic']
     if album_id:
         notes_parts.append(f'album_id={album_id}')
     if photo_id:
         notes_parts.append(f'photo_id={photo_id}')
     add_text('Notes', '; '.join(notes_parts))
 
-    if hasattr(ET, 'indent'):
-        ET.indent(root, space='  ')
+    ET.indent(root, space='  ')
     return '<?xml version="1.0" encoding="utf-8"?>\n' + ET.tostring(root, encoding='unicode') + '\n'
 
 
@@ -719,7 +718,6 @@ def read_metadata_file(filepath: str) -> dict[str, Any]:
 
     try:
         if fmt == METADATA_FORMAT_YAML:
-            import yaml
             try:
                 parsed = parse_metadata_yaml(text)
             except yaml.YAMLError:

@@ -968,6 +968,15 @@ class JmOption:
 
     IMPLICIT_PLUGIN_GROUPS = ('after_init', 'before_album', 'before_photo', 'after_photo', 'after_album')
 
+    def _has_explicit_plugin(self, plugin_key: str) -> bool:
+        for plist in self.plugins.values():
+            if isinstance(plist, list) and any(
+                isinstance(item, dict) and item.get('plugin') == plugin_key
+                for item in plist
+            ):
+                return True
+        return False
+
     def get_implicit_plugins(self, group: str) -> list[dict]:
         """
         根据 option 核心开关动态派生的内置插件列表。
@@ -979,7 +988,7 @@ class JmOption:
 
         隐式插件约束规范：
         1. 不污染配置原值：仅在运行期按需派生，不回写 self.plugins，保持 to_file() 原值纯净。
-        2. 显式配置优先：同阶段 plugins.<group> 中已显式配置同名插件时，隐式派生整体返回 [] 让路，不做跨阶段探测或子参数差集拆分，保证 get_implicit_plugins 对 self 纯函数化。
+        2. 显式配置优先（隐式让路）：只要 plugins 任意阶段已显式配置同名插件，快捷开关整体返回 [] 让路，纯函数检查不依赖运行期上下文。
         3. 执行顺序固定前置：经由 get_effective_plugins() 拼装，统一排在同阶段显式插件之前。
         4. 单一固定生命周期：每个快捷开关只绑定单一固定生命周期；自定义时机或高级参数改用显式 plugins 配置。
         5. 依赖检查统一收口：所有隐式派生阶段均注册在 IMPLICIT_PLUGIN_GROUPS 中，与显式插件走同一套 check_plugins_dependencies()。
@@ -988,12 +997,7 @@ class JmOption:
             raw_progress = self.download.get('progress', None)
             if not raw_progress:
                 return []
-            # 用户已显式配置 download_progress 时不重复派生
-            explicit_init = self.plugins.get('after_init')
-            if isinstance(explicit_init, list) and any(
-                isinstance(item, dict) and item.get('plugin') == 'download_progress'
-                for item in explicit_init
-            ):
+            if self._has_explicit_plugin('download_progress'):
                 return []
             if raw_progress is True:
                 return [{'plugin': 'download_progress', 'kwargs': {}}]
@@ -1005,12 +1009,7 @@ class JmOption:
             raw_metadata = self.download.get('metadata', None)
             if not raw_metadata:
                 return []
-            # 用户已在同阶段显式配置 metadata 插件时整块让路，不重复派生
-            explicit_photo = self.plugins.get('after_photo')
-            if isinstance(explicit_photo, list) and any(
-                isinstance(item, dict) and item.get('plugin') == 'metadata'
-                for item in explicit_photo
-            ):
+            if self._has_explicit_plugin('metadata'):
                 return []
 
             from .jm_metadata import normalize_metadata_targets
@@ -1027,12 +1026,7 @@ class JmOption:
             raw_cover = self.download.get('cover', None)
             if not raw_cover:
                 return []
-            # 用户已显式配置 download_cover 时不重复派生
-            explicit_album = self.plugins.get('after_album')
-            if isinstance(explicit_album, list) and any(
-                isinstance(item, dict) and item.get('plugin') == 'download_cover'
-                for item in explicit_album
-            ):
+            if self._has_explicit_plugin('download_cover'):
                 return []
             if raw_cover is True:
                 return [{'plugin': 'download_cover', 'kwargs': {'size': ''}}]
@@ -1095,7 +1089,7 @@ class JmOption:
                 pclass.check_plugin_dependency(pinfo.get('kwargs') or {}, strategy=strategy)
 
     def call_all_plugin(self, group: str, safe=None, **extra):
-        plugin_list: List[dict] = self.get_effective_plugins(group)
+        plugin_list: list[dict] = self.get_effective_plugins(group)
         if len(plugin_list) == 0:
             return
 
@@ -1156,7 +1150,7 @@ class JmOption:
             self.handle_plugin_unexpected_error(e, pinfo, kwargs, plugin, pclass)
 
     async def call_all_plugin_async(self, group: str, safe=None, **extra):
-        plugin_list: List[dict] = self.get_effective_plugins(group)
+        plugin_list: list[dict] = self.get_effective_plugins(group)
         if len(plugin_list) == 0:
             return
 

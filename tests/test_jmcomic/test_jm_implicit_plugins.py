@@ -222,6 +222,25 @@ class TestJmImplicitPluginsAndInlineRules(unittest.TestCase):
                     os.path.normcase(os.path.join(tmp, '123456_explicit.jpg')),
                 )
 
+            # 跨阶段显式配置（对齐 option_file_syntax.md 的 plugins.before_album 示例）同样让路
+            recorded.clear()
+            opt_cross_stage = JmOption.construct({
+                'dir_rule': {'rule': 'Bd / Atitle / Ptitle', 'base_dir': tmp},
+                'download': {'cover': True},
+                'plugins': {
+                    'before_album': [explicit_cfg],
+                },
+            })
+            self.assertEqual(opt_cross_stage.get_implicit_plugins('after_album'), [])
+            self.assertEqual(opt_cross_stage.get_effective_plugins('after_album'), [])
+            opt_cross_stage.call_all_plugin('before_album', album=album, photo=photo, downloader=downloader)
+            opt_cross_stage.call_all_plugin('after_album', album=album, photo=photo, downloader=downloader)
+            self.assertEqual(len(recorded), 1)
+            self.assertEqual(
+                os.path.normcase(recorded[0][1]),
+                os.path.normcase(os.path.join(tmp, '123456_explicit.jpg')),
+            )
+
     def test_download_progress_implicit_plugin_and_no_reapply_on_copy(self):
         invoked = []
 
@@ -314,7 +333,7 @@ class TestJmImplicitPluginsAndInlineRules(unittest.TestCase):
             self.assertEqual(events[0][0], 'cover')
             self.assertEqual(events[1], ('opf', True, True))
 
-    def test_explicit_metadata_in_same_stage_wins_over_implicit_shortcut(self):
+    def test_explicit_metadata_wins_over_implicit_shortcut(self):
         with tempfile.TemporaryDirectory() as tmp:
             opt = JmOption.construct({
                 'dir_rule': {'rule': 'Bd / Pname', 'base_dir': tmp},
@@ -335,7 +354,7 @@ class TestJmImplicitPluginsAndInlineRules(unittest.TestCase):
             self.assertEqual(effective[0]['plugin'], 'metadata')
             self.assertEqual(effective[0]['kwargs'], {'targets': ['jms'], 'jms_format': 'json'})
 
-            # 纯同阶段判重：仅在 after_album 配置显式 metadata 不影响 after_photo 隐式派生
+            # 全阶段显式优先：在 after_album 配置显式 metadata 同样让 after_photo 快捷开关整体让路
             opt_other_stage = JmOption.construct({
                 'dir_rule': {'rule': 'Bd / Pname', 'base_dir': tmp},
                 'download': {'metadata': True},
@@ -343,10 +362,7 @@ class TestJmImplicitPluginsAndInlineRules(unittest.TestCase):
                     'after_album': [{'plugin': 'metadata', 'kwargs': {'targets': ['jms'], 'jms_format': 'json'}}],
                 },
             })
-            self.assertEqual(
-                opt_other_stage.get_implicit_plugins('after_photo'),
-                [{'plugin': 'metadata', 'kwargs': {'targets': ['jms']}}],
-            )
+            self.assertEqual(opt_other_stage.get_implicit_plugins('after_photo'), [])
 
     def test_p2_dir_rule_replace_preserves_order_after_yaml_roundtrip(self):
         album1, _ = _make_album_and_photo(album_id='101', album_title='A', photo_title='作品一')
