@@ -440,11 +440,12 @@ class BaseDownloader(DownloadCallback):
         if len(self._feature_list) == 0:
             return
 
+        from .jm_feature import PluginFeature
         download_type = self._require_feature_context()
         # 确保 metadata 类 Feature 先于打包/转换类 Feature 执行，不依赖用户传参顺序
         ordered_features = sorted(
             self._feature_list,
-            key=lambda f: 0 if f.plugin_key == 'metadata' else 1,
+            key=lambda f: 0 if isinstance(f, PluginFeature) and f.plugin_key == 'metadata' else 1,
         )
         for feature in ordered_features:
             self.raise_if_cancelled()

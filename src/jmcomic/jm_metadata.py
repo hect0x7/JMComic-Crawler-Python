@@ -16,6 +16,10 @@ import tempfile
 import xml.etree.ElementTree as ET
 from typing import Any
 
+import yaml
+
+from .common import YamlSafeDumper, YamlSafeLoader
+
 METADATA_SCHEMA_VERSION = 1
 
 METADATA_TARGET_JMS = 'jms'
@@ -58,16 +62,6 @@ _XML_DECL_ENCODING_RE = re.compile(r'^(<\?xml\b[^?]*?)\bencoding\s*=\s*["\'][^"\
 _WEB_ALBUM_ID_RE = re.compile(r'/album/(\d+)')
 # 匹配 Calibre/OPF 中带 jmcomic: 或 jm: 前缀的 identifier 值
 _OPF_JM_PREFIX_RE = re.compile(r'^(?:jmcomic|jm)\s*:\s*', re.IGNORECASE)
-
-
-def get_yaml_safe_loader():
-    import yaml
-    return getattr(yaml, 'CSafeLoader', yaml.SafeLoader)
-
-
-def get_yaml_safe_dumper():
-    import yaml
-    return getattr(yaml, 'CSafeDumper', yaml.SafeDumper)
 
 
 def normalize_metadata_target_name(raw_target: Any) -> str:
@@ -255,11 +249,9 @@ def build_photo_metadata(
 
 
 def serialize_metadata_yaml(data: dict[str, Any]) -> str:
-    import yaml
-    dumper = get_yaml_safe_dumper()
     return yaml.dump(
         data,
-        Dumper=dumper,
+        Dumper=YamlSafeDumper,
         allow_unicode=True,
         sort_keys=False,
         default_flow_style=False,
@@ -271,9 +263,7 @@ def parse_metadata_yaml(text: str) -> dict[str, Any]:
     """
     解析 YAML 元数据文本；非映射根节点返回空字典，语法错误向上抛出。
     """
-    import yaml
-    loader = get_yaml_safe_loader()
-    data = yaml.load(text, Loader=loader)
+    data = yaml.load(text, Loader=YamlSafeLoader)
     return data if isinstance(data, dict) else {}
 
 

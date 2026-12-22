@@ -30,7 +30,7 @@
 - [自定义目录与文件命名规则](https://raw.githubusercontent.com/hect0x7/JMComic-Crawler-Python/master/assets/docs/sources/tutorial/9_custom_download_dir_name.md): 单段 DSL 语法、可用本子/章节属性表与常见命名示例。
 - [下载进度条与日志控制](https://raw.githubusercontent.com/hect0x7/JMComic-Crawler-Python/master/assets/docs/sources/tutorial/15_download_progress.md): `download_progress` 插件配置、日志落盘与终端静默选项。
 - [内容过滤与下载筛选](https://raw.githubusercontent.com/hect0x7/JMComic-Crawler-Python/master/assets/docs/sources/tutorial/5_filter.md): 按条件过滤本子或跳过指定章节。
-- [导出清单与扩展特性](https://raw.githubusercontent.com/hect0x7/JMComic-Crawler-Python/master/assets/docs/sources/tutorial/13_export_and_feature.md): 下载清单追踪、导出后处理与扩展特性开关。
+- [下载后导出 PDF / ZIP / 长图 / 元数据](https://raw.githubusercontent.com/hect0x7/JMComic-Crawler-Python/master/assets/docs/sources/tutorial/13_export_and_feature.md): 使用 Feature 机制一行导出 PDF、ZIP、长图与漫画元数据，以及自定义 Feature 扩展。
 - [域名选择与容错策略](https://raw.githubusercontent.com/hect0x7/JMComic-Crawler-Python/master/assets/docs/sources/tutorial/12_domain_strategy.md): 动态域名拉取、最低失败次数优先与自定义重试策略。
 - [共享执行器与并发隔离](https://raw.githubusercontent.com/hect0x7/JMComic-Crawler-Python/master/assets/docs/sources/tutorial/16_shared_executors.md): 多任务共享线程池/事件循环与取消控制。
 - [收藏夹导出](https://raw.githubusercontent.com/hect0x7/JMComic-Crawler-Python/master/assets/docs/sources/tutorial/10_export_favorites.md): 将账号收藏夹批量导出为 CSV 或 ZIP。

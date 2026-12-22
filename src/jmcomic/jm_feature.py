@@ -29,9 +29,6 @@ class Feature:
     钩子中根据当前 TaskContext 的 download_type 自动判断是否执行。
     """
 
-    # 关联插件键；非插件类 Feature 默认为 None
-    plugin_key: str | None = None
-
     # 类型声明（保证 IDE 自动补全）
     export_pdf: 'PluginFeature'
     export_zip: 'PluginFeature'

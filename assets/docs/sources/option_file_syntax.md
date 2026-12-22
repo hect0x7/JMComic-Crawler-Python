@@ -92,22 +92,6 @@ client:
 # 下载配置
 download:
   cache: true # 如果要下载的文件在磁盘上已存在，不用再下一遍了吧？默认为true
-  # 以下 metadata / cover / progress 为常用快捷开关；若下方 plugins 中已手动配置了对应插件，则以 plugins 中的配置为准，不会重复生效。
-  # metadata: 下载时顺带在章节目录生成漫画元数据（书名/作者/标签/章节等），方便看本工具识别，默认 null 不开启。
-  #   - true: 给 jm-view-server (jms) 本地看本使用（生成 meta_jm.yml）
-  #   - 列表写法: 可同时面向多个软件，可选 jms / comicinfo(Komga、Kavita等) / calibre
-  #     例如: metadata: [jms, comicinfo, calibre]
-  #   - 若需切换 json 格式或配置 calibre 封面/字段等进阶项，见下方 plugins 中的 metadata 插件
-  metadata: null
-  # cover: 下载本子时顺带保存封面 cover.jpg，默认 null 不开启。
-  #   - true: 按详情页原尺寸保存封面
-  #   - '_3x4': 下载搜索页 3x4 封面（也可按需指定尺寸后缀）
-  #   - 若需自定义封面存放路径或文件名，见下方 plugins 中的 download_cover 插件
-  cover: null
-  # progress: 开启终端下载进度条（需先安装 pip install rich），默认 null 不开启。
-  #   - true: 使用默认日志与进度条配置
-  #   - 也可写成字典自定义日志行为，例如 { enable_log_file: false, terminal_log_lines: 6 }
-  progress: null
   image:
     decode: true # JM的原图是混淆过的，要不要还原？默认为true
     suffix: .jpg # 把图片都转为.jpg格式，默认为null，表示不转换。
@@ -121,6 +105,22 @@ download:
     image: 20
     # photo: 同时下载的章节数，不配置默认是cpu的线程数。例如8核16线程的cpu → 16.
     photo: 16
+  # 以下 metadata / cover / progress 为常用快捷开关；若下方 plugins 中已手动配置了对应插件，则以 plugins 中的配置为准，不会重复生效。
+  # metadata: 下载时顺带在章节目录生成漫画元数据（书名/作者/标签/章节等），方便看本工具识别，默认 null 不开启。
+  #   - true: 给 jm-view-server (jms) 本地看本使用（生成 meta_jm.yml）
+  #   - 列表写法: 可同时面向多个软件，可选 jms / comicinfo(Komga、Kavita等) / calibre
+  #     例如: metadata: [jms, comicinfo, calibre]
+  #   - 若需切换 json 格式或配置 calibre 封面/字段等进阶项，见下方 plugins 中的 metadata 插件
+  metadata: null
+  # cover: 下载本子时顺带在 dir_rule 确定的本子根目录保存封面 cover.jpg，默认 null 不开启。
+  #   - true: 按详情页原尺寸保存封面
+  #   - '_3x4': 下载搜索页 3x4 封面（也可按需指定尺寸后缀）
+  #   - 若需自定义封面存放路径或文件名，见下方 plugins 中的 download_cover 插件
+  cover: null
+  # progress: 开启终端下载进度条（需先安装 pip install rich），默认 null 不开启。
+  #   - true: 使用默认日志与进度条配置
+  #   - 也可写成字典自定义日志行为，例如 { enable_log_file: false, terminal_log_lines: 6 }
+  progress: null
 
 
 

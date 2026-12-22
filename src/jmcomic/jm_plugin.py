@@ -2488,17 +2488,12 @@ class DownloadCoverPlugin(JmOptionPlugin):
         if dir_rule is not None:
             return self.decide_filepath(album, photo, None, None, None, dir_rule)
 
-        target_dir = None
-        if album is not None and self.option.dir_rule.has_album_unique_segment():
+        if album is not None:
             target_dir = self.option.dir_rule.decide_album_root_dir(album)
-        if target_dir is None:
-            target_photo = photo
-            if target_photo is None and album is not None and len(album) > 0:
-                target_photo = album[0]
-            if target_photo is not None:
-                target_dir = self.option.decide_image_save_dir(target_photo, ensure_exists=True)
-            else:
-                target_dir = self.option.dir_rule.base_dir
+        elif photo is not None:
+            target_dir = self.option.decide_image_save_dir(photo, ensure_exists=True)
+        else:
+            target_dir = self.option.dir_rule.base_dir
 
         target_dir = JmcomicText.try_mkdir(target_dir)
         return os.path.join(target_dir, 'cover.jpg')

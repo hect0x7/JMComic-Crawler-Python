@@ -281,7 +281,7 @@ class JmAsyncDownloader(BaseDownloader):
         # 保持与 sync 一致的执行顺序：元数据导出 Feature 优先于其他导出 Feature
         ordered = sorted(
             self._feature_list,
-            key=lambda feat: 0 if feat.plugin_key == 'metadata' else 1,
+            key=lambda feat: 0 if isinstance(feat, PluginFeature) and feat.plugin_key == 'metadata' else 1,
         )
         for feature in ordered:
             self.raise_if_cancelled()

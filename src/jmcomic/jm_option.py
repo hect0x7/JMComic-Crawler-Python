@@ -99,23 +99,6 @@ class DirRule:
 
         return False
 
-    def has_album_unique_segment(self) -> bool:
-        """判断在进入章节层之前，是否存在能唯一区分不同本子的目录层（如 Aid / Atitle / Aname）。"""
-        unique_keys = ('Aid', 'Atitle', 'Aname', 'Aalbum_id')
-        from string import Formatter
-        for rule, parser in self.parser_list:
-            if parser == self.parse_bd_rule:
-                continue
-            if self._is_photo_rule_segment(rule, parser):
-                break
-            if parser == self.parse_detail_rule and rule in unique_keys:
-                return True
-            if parser == self.parse_f_string_rule and any(
-                field_name in unique_keys for _, field_name, _, _ in Formatter().parse(rule)
-            ):
-                return True
-        return False
-
     def apply_rule_to_path(self, album, photo, only_album_rules=False) -> str:
         path_ls = []
         for rule, parser in self.parser_list:
@@ -265,7 +248,7 @@ class JmOption:
         - image_suffix_filter -> 写入 download.image.allowed_suffix 并从 plugins.after_init 移除
         显式新配置优先于旧插件配置。
         """
-        raw_after_init = self.plugins.src_dict.get('after_init')
+        raw_after_init = self.plugins.get('after_init')
         if not isinstance(raw_after_init, list):
             return
 
@@ -302,9 +285,9 @@ class JmOption:
 
         if absorbed:
             if remaining:
-                self.plugins.src_dict['after_init'] = remaining
+                self.plugins['after_init'] = remaining
             else:
-                self.plugins.src_dict.pop('after_init', None)
+                self.plugins.pop('after_init', None)
 
     def resolve_auth_env(self):
         """
@@ -995,7 +978,7 @@ class JmOption:
         - after_album: download.cover -> download_cover
 
         隐式插件约束规范：
-        1. 不污染配置原值：仅在运行期按需派生，不回写 self.plugins.src_dict，保持 to_file() 原值纯净。
+        1. 不污染配置原值：仅在运行期按需派生，不回写 self.plugins，保持 to_file() 原值纯净。
         2. 显式配置优先：同阶段 plugins.<group> 中已显式配置同名插件时，隐式派生整体返回 [] 让路，不做跨阶段探测或子参数差集拆分，保证 get_implicit_plugins 对 self 纯函数化。
         3. 执行顺序固定前置：经由 get_effective_plugins() 拼装，统一排在同阶段显式插件之前。
         4. 单一固定生命周期：每个快捷开关只绑定单一固定生命周期；自定义时机或高级参数改用显式 plugins 配置。
@@ -1006,7 +989,7 @@ class JmOption:
             if not raw_progress:
                 return []
             # 用户已显式配置 download_progress 时不重复派生
-            explicit_init = self.plugins.src_dict.get('after_init')
+            explicit_init = self.plugins.get('after_init')
             if isinstance(explicit_init, list) and any(
                 isinstance(item, dict) and item.get('plugin') == 'download_progress'
                 for item in explicit_init
@@ -1023,7 +1006,7 @@ class JmOption:
             if not raw_metadata:
                 return []
             # 用户已在同阶段显式配置 metadata 插件时整块让路，不重复派生
-            explicit_photo = self.plugins.src_dict.get('after_photo')
+            explicit_photo = self.plugins.get('after_photo')
             if isinstance(explicit_photo, list) and any(
                 isinstance(item, dict) and item.get('plugin') == 'metadata'
                 for item in explicit_photo
@@ -1045,7 +1028,7 @@ class JmOption:
             if not raw_cover:
                 return []
             # 用户已显式配置 download_cover 时不重复派生
-            explicit_album = self.plugins.src_dict.get('after_album')
+            explicit_album = self.plugins.get('after_album')
             if isinstance(explicit_album, list) and any(
                 isinstance(item, dict) and item.get('plugin') == 'download_cover'
                 for item in explicit_album
@@ -1090,13 +1073,13 @@ class JmOption:
         strategy = self.plugins.dependencies_strategy
         plugin_registry = JmModuleConfig.REGISTRY_PLUGIN
 
-        groups = list(self.plugins.src_dict.keys())
+        groups = list(self.plugins.keys())
         for g in self.IMPLICIT_PLUGIN_GROUPS:
             if g not in groups:
                 groups.append(g)
 
         for group in groups:
-            raw_explicit = self.plugins.src_dict.get(group)
+            raw_explicit = self.plugins.get(group)
             if raw_explicit is not None and not isinstance(raw_explicit, list):
                 continue
 

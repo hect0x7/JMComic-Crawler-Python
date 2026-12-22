@@ -136,16 +136,16 @@ class TestJmImplicitPluginsAndInlineRules(unittest.TestCase):
         album, photo = _make_album_and_photo()
         recorded = []
 
-        class _FakeClient:
+        class FakeClient:
             def download_album_cover(self, aid, save_path, size):
                 recorded.append((aid, save_path, size))
 
-        downloader = SimpleNamespace(client=_FakeClient())
+        downloader = SimpleNamespace(client=FakeClient())
 
         with tempfile.TemporaryDirectory() as tmp:
-            # 1) 多层含本子目录（Bd / Atitle / Ptitle）-> 封面落在 <album_root>/cover.jpg
+            # 1) 含本子层目录（Bd / Aid / Ptitle）-> 封面落在 decide_album_root_dir(album)/cover.jpg
             opt_nested = JmOption.construct({
-                'dir_rule': {'rule': 'Bd / Atitle / Ptitle', 'base_dir': tmp},
+                'dir_rule': {'rule': 'Bd / Aid / Ptitle', 'base_dir': tmp},
                 'download': {'cover': '_3x4'},
             })
             self.assertNotIn('after_album', opt_nested.plugins.src_dict)
@@ -158,10 +158,10 @@ class TestJmImplicitPluginsAndInlineRules(unittest.TestCase):
                 os.path.normcase(os.path.join(opt_nested.dir_rule.decide_album_root_dir(album), 'cover.jpg')),
             )
 
-            # 2) 默认 Bd / Pname（无独立本子父目录）-> 封面落在首话目录 cover.jpg，不污染根目录
+            # 2) 无本子层目录（Bd / Ptitle）-> 同样按 decide_album_root_dir(album) 落在 Bd/cover.jpg
             recorded.clear()
             opt_flat = JmOption.construct({
-                'dir_rule': {'rule': 'Bd / Pname', 'base_dir': tmp},
+                'dir_rule': {'rule': 'Bd / Ptitle', 'base_dir': tmp},
                 'download': {'cover': True},
             })
             opt_flat.call_all_plugin('after_album', album=album, photo=photo, downloader=downloader)
@@ -169,7 +169,11 @@ class TestJmImplicitPluginsAndInlineRules(unittest.TestCase):
             self.assertEqual(recorded[0][2], '')
             self.assertEqual(
                 os.path.normcase(recorded[0][1]),
-                os.path.normcase(os.path.join(opt_flat.decide_image_save_dir(photo, ensure_exists=False), 'cover.jpg')),
+                os.path.normcase(os.path.join(opt_flat.dir_rule.decide_album_root_dir(album), 'cover.jpg')),
+            )
+            self.assertEqual(
+                os.path.normcase(recorded[0][1]),
+                os.path.normcase(os.path.join(tmp, 'cover.jpg')),
             )
 
     def test_explicit_download_cover_wins_over_implicit_shortcut(self):
@@ -344,11 +348,10 @@ class TestJmImplicitPluginsAndInlineRules(unittest.TestCase):
                 [{'plugin': 'metadata', 'kwargs': {'targets': ['jms']}}],
             )
 
-    def test_p2_dir_rule_replace_preserves_order_after_yaml_roundtrip_and_author_cover_isolation(self):
-        album1, photo1 = _make_album_and_photo(album_id='101', album_title='A', photo_title='作品一')
-        album2, photo2 = _make_album_and_photo(album_id='102', album_title='B', photo_title='作品二')
+    def test_p2_dir_rule_replace_preserves_order_after_yaml_roundtrip(self):
+        album1, _ = _make_album_and_photo(album_id='101', album_title='A', photo_title='作品一')
         with tempfile.TemporaryDirectory() as tmp:
-            # 1) replace 顺序在 YAML 导出重载后必须保持不变（B->C, A->B 应把 A 变成 B 而非 C）
+            # replace 顺序在 YAML 导出重载后必须保持不变（B->C, A->B 应把 A 变成 B 而非 C）
             opt = JmOption.construct({
                 'dir_rule': {'rule': 'Bd / Atitle', 'base_dir': tmp, 'replace': {'B': 'C', 'A': 'B'}},
             })
@@ -359,22 +362,6 @@ class TestJmImplicitPluginsAndInlineRules(unittest.TestCase):
             after = reloaded.dir_rule.decide_album_root_dir(album1)
             self.assertEqual(before, after)
             self.assertTrue(after.endswith(os.sep + 'B') or after.endswith('/B'))
-
-            # 2) Bd / Aauthor / Ptitle 场景下，两部同作者作品的封面不能共用作者目录 cover.jpg
-            saved = []
-            downloader = SimpleNamespace(client=SimpleNamespace(
-                download_album_cover=lambda aid, p, s: saved.append((aid, p))
-            ))
-            opt_author = JmOption.construct({
-                'dir_rule': {'rule': 'Bd / Aauthor / Ptitle', 'base_dir': tmp},
-                'download': {'cover': True},
-            })
-            opt_author.call_all_plugin('after_album', album=album1, photo=photo1, downloader=downloader)
-            opt_author.call_all_plugin('after_album', album=album2, photo=photo2, downloader=downloader)
-            self.assertEqual(len(saved), 2)
-            self.assertNotEqual(os.path.normcase(saved[0][1]), os.path.normcase(saved[1][1]))
-            self.assertEqual(os.path.basename(saved[0][1]), 'cover.jpg')
-            self.assertEqual(os.path.basename(saved[1][1]), 'cover.jpg')
 
     def test_deconstruct_omits_dir_rule_replace_when_none(self):
         with tempfile.TemporaryDirectory() as tmp:

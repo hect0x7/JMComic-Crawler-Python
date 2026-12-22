@@ -560,14 +560,14 @@ class JmModuleConfig:
         'dir_rule': {'rule': 'Bd / Pname', 'base_dir': None, 'normalize_zh': None, 'replace': None},
         'download': {
             'cache': True,
-            'metadata': None,
-            'cover': None,
-            'progress': None,
             'image': {'decode': True, 'suffix': None, 'allowed_suffix': None},
             'threading': {
                 'image': 20,
                 'photo': None,
             },
+            'metadata': None,
+            'cover': None,
+            'progress': None,
         },
         'client': {
             'cache': None,  # see CacheRegistry
