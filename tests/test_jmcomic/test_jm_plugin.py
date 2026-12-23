@@ -983,7 +983,7 @@ class Test_Plugin(JmTestConfigurable):
 
             converted_inputs = []
             fake_img2pdf = types.SimpleNamespace(
-                convert=lambda paths: (converted_inputs.extend(paths) or b'%PDF-1.4\n')
+                convert=lambda paths, **_kwargs: (converted_inputs.extend(paths) or b'%PDF-1.4\n')
             )
             pdf_cls = JmModuleConfig.REGISTRY_PLUGIN['img2pdf']
             with patch.dict('sys.modules', {'img2pdf': fake_img2pdf}):
@@ -1077,7 +1077,7 @@ class Test_Plugin(JmTestConfigurable):
 
             recorded_batch = []
             fake_img2pdf_ok = types.SimpleNamespace(
-                convert=lambda paths: (recorded_batch.extend(paths) or b'%PDF-1.4\n')
+                convert=lambda paths, **_kwargs: (recorded_batch.extend(paths) or b'%PDF-1.4\n')
             )
             pdf_cls = JmModuleConfig.REGISTRY_PLUGIN['img2pdf']
             with patch.dict('sys.modules', {'img2pdf': fake_img2pdf_ok}):
@@ -1116,7 +1116,7 @@ class Test_Plugin(JmTestConfigurable):
                     )
                     self.assertTrue(os.path.isfile(out_file))
                 else:
-                    def strict_convert(paths):
+                    def strict_convert(paths, **_kwargs):
                         for p in paths:
                             if not p.endswith('.png'):
                                 raise ValueError(f'Cannot read non-image: {p}')

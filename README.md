@@ -31,7 +31,7 @@
 > **🧭 快速指路**
 > - [教程：使用 GitHub Actions 下载禁漫本子](./assets/docs/sources/tutorial/1_github_actions.md)
 > - [教程：导出并下载你的禁漫收藏夹数据](./assets/docs/sources/tutorial/10_export_favorites.md)
-> - [教程：下载后转为 PDF / ZIP / 长图](./assets/docs/sources/tutorial/13_export_and_feature.md)
+> - [教程：下载后导出 PDF / ZIP / 长图 / 元数据](./assets/docs/sources/tutorial/13_export_and_feature.md)
 > - [塔台广播：欢迎各位机长加入并贡献代码](./.github/CONTRIBUTING.md)
 >
 > **友情提示：珍爱JM，为了减轻JM的服务器压力，请不要一次性爬取太多本子，西门🙏🙏🙏**.
@@ -58,7 +58,7 @@ https://github.com/user-attachments/assets/92069def-5d5b-468f-b8a7-bc7fbd2887a0
 
 | 模块 | 主要功能 |
 | --- | --- |
-| **下载** | 整本 / 单章 / 批量下载，图片解码还原，格式转换，[导出 PDF / ZIP / 一图流](./assets/docs/sources/tutorial/13_export_and_feature.md) |
+| **下载** | 整本 / 单章 / 批量下载，图片解码还原，格式转换，[导出 PDF / ZIP / 长图 / 元数据](./assets/docs/sources/tutorial/13_export_and_feature.md) |
 | **发现** | 本子与章节详情、搜索、热门标签、分类排行与榜单、每周必看、连载更新、随机推荐（[常用示例](./assets/docs/sources/tutorial/0_common_usage.md)） |
 | **评论** | 查看全站与本子评论，发表 / 回复 / 删除评论 |
 | **账号** | [登录](./assets/docs/sources/tutorial/17_login.md)、收藏夹管理、点赞、观看历史、追更、标签收藏、用户资料、每日签到与补签 |
@@ -278,9 +278,9 @@ jmv 350234 --json
 * tests：测试目录，存放测试代码，使用unittest
 * usage：用法目录，存放示例/使用代码
 
-## 感谢以下项目
+## 参考项目致谢
 
-### 图片分割算法代码+禁漫移动端API
+### 早期的图片分割算法 + 移动端API
 
 <a href="https://github.com/tonquer/JMComic-qt">
   <picture>

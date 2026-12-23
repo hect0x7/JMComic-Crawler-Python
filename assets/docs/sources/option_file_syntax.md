@@ -95,6 +95,8 @@ download:
   image:
     decode: true # JM的原图是混淆过的，要不要还原？默认为true
     suffix: .jpg # 把图片都转为.jpg格式，默认为null，表示不转换。
+    # allowed_suffix: 只下载指定原始后缀的图片，默认为 null（全部下载）。例如只想下动图时设为 ['.gif']
+    allowed_suffix: null
   threading:
     # image: 同时下载的图片数，默认是20张图
     # 数值大，下得快，配置要求高，对禁漫压力大
@@ -103,6 +105,25 @@ download:
     image: 20
     # photo: 同时下载的章节数，不配置默认是cpu的线程数。例如8核16线程的cpu → 16.
     photo: 16
+  # metadata: 下载时顺带在章节目录生成漫画元数据（书名/作者/标签/章节等），方便看本工具识别，默认 null 不开启。
+  #   - true: 给 jm-view-server (jms) 本地看本使用（生成 meta_jm.yml）
+  #   - 列表写法: 可同时面向多个软件，可选 jms / comicinfo(Komga、Kavita等) / calibre
+  #     例如: metadata: [jms, comicinfo, calibre]
+  metadata: null
+  # cover: 下载本子时顺带在 dir_rule 确定的本子根目录保存封面 cover.jpg，默认 null 不开启。
+  #   - true: 按详情页原尺寸保存封面
+  #   - '_3x4': 下载搜索页 3x4 封面（也可按需指定尺寸后缀）
+  #   - 字典写法: 可自定义尺寸或封面存放路径，例如:
+  #     cover:
+  #       size: '_3x4'
+  #       dir_rule:
+  #         base_dir: D:/a/b/c/
+  #         rule: 'Bd/Atitle/{Aid}_cover.jpg'
+  cover: null
+  # progress: 开启终端下载进度条（需先安装 pip install rich），默认 null 不开启。
+  #   - true: 使用默认日志与进度条配置
+  #   - 字典写法: 可自定义日志行为，例如 { enable_log_file: false, terminal_log_lines: 6 }
+  progress: null
 
 
 
@@ -130,11 +151,15 @@ dir_rule:
   #   - zh-cn：将中文文本规范为简体
   #   - zh-tw：将中文文本规范为繁体
   # 该功能依赖可选库 `zhconv`（非必需），若未安装或转换失败，程序会回退到原字符串并继续工作，不会影响下载流程。
+  #
+  # replace: 可选。对解析出的文件夹名进行文本替换，格式为 { 原文: 替换后文本 }，默认 null。
   # 示例：
   # dir_rule:
   #   base_dir: D:/a/b/c/
   #   rule: Bd / Ptitle
   #   normalize_zh: zh-cn
+  #   replace:
+  #     kyockcho: きょくちょ
 ```
 
 ## 3. option插件配置项
@@ -161,13 +186,6 @@ plugins:
   dependencies_strategy: failed-fast
 
   after_init:
-    - plugin: download_progress
-      kwargs:
-        log_file: ./jmcomic-download.log # 完整日志文件，默认值为 jmcomic-download.log
-        log_dir: null # 选填，日志文件保存目录；配置后相对路径的 log_file 会写到该目录下，默认使用当前工作目录
-        enable_log_file: true # 选填，是否将完整日志写入文件，设为 false 则不创建日志文件，默认值为 true
-        terminal_log_lines: 6 # 终端上方保留的最近日志行数，默认值为 6
-
     - plugin: usage_log # 实时打印硬件占用率的插件
       # log: false # 选填。所有的插件都可以配置 `log: false` 以关闭该插件执行时产生的日志输出，默认是 true
       kwargs:
@@ -178,17 +196,6 @@ plugins:
       kwargs:
         145504: 290266 # 下载本子145504的章节290266以后的新章
 
-    - plugin: image_suffix_filter # 图片后缀过滤器插件，可以控制只下载哪些后缀的图片
-      kwargs:
-        allowed_orig_suffix: # 后缀列表，表示只想下载以.gif结尾的图片
-          - .gif
-    - plugin: replace_path_string # 字符串替换插件，直接对下载文件夹的路径进行文本替换
-      kwargs:
-        replace: 
-          # {左边写你要替换的原文}: {右边写替换成什么文本}
-          aaa: bbb
-          kyockcho: きょくちょ
-          
     - plugin: client_proxy # 客户端实现类代理插件，不建议非开发人员使用
       kwargs:
         proxy_client_key: photo_concurrent_fetcher_proxy # 代理类的client_key
@@ -234,6 +241,7 @@ plugins:
           324930: 424507
 
   before_album:
+    # 等价于上方 download.cover（推荐直接使用 download.cover 简写；两者同时配置时以此处为准）
     - plugin: download_cover # 额外下载本子封面的插件
       kwargs:
         size: '_3x4' # 可选项，禁漫搜索页的封面图尺寸是 4x3，和详情页不一样，想下搜索页的封面就设置此项
@@ -300,6 +308,7 @@ plugins:
         title: jmcomic # 标题
         content: jmcomic finished !!! # 内容
 
+    # 常规场景推荐直接使用上方 download.metadata: [calibre]；此处用于自定义路径与字段
     # impl by @yifenliwu https://github.com/yifenliwu/jmcomic-calibre
     - plugin: calibre_metadata # 生成 Calibre 元数据
       kwargs:
@@ -325,6 +334,15 @@ plugins:
         at_least_image_count: 3 # 至少要有多少张图，才下载此章节
 
   after_photo:
+    # 等价于上方 download.metadata（推荐直接使用简写；如需切换 json 格式或自定义 calibre 参数再使用此插件，同时配置时以此处为准）
+    - plugin: metadata
+      kwargs:
+        targets: [jms, comicinfo] # 目标软件列表，可选 jms / comicinfo / calibre，默认 jms
+        jms_format: yaml # jms 元数据文件格式：yaml（默认，meta_jm.yml）或 json（meta_jm.json）
+        calibre_include_cover: false # 仅当 targets 包含 calibre 时生效
+        calibre_fields: # 仅当 targets 包含 calibre 时生效
+          language: zh
+
     # 把章节的所有图片合并为一个pdf的插件
     # 使用前需要安装依赖库: [pip install img2pdf]
     # 配在 after_photo 为按章合并（可用 Pxxx/Axxx），配在 after_album 为整本合并（只能用 Axxx）
@@ -332,6 +350,7 @@ plugins:
       kwargs:
         pdf_dir: D:/pdf/ # pdf存放文件夹
         filename_rule: "[JM{Pid}]{Ptitle}" # 按章导出的默认值，同单段 DSL 规则；改到 after_album 时用 "[JM{Aid}]{Atitle}"
+        # write_metadata: true # 默认将书名/作者/简介/标签写入 PDF 文档属性，设为 false 可关闭
         # 不加密时省略 encrypt；配置空映射会报错，加密依赖与密码会在生成 PDF 前检查。
         encrypt: # 可选：设置 pdf 密码（依赖: pip install pikepdf；与 zip 一样支持 password 指定密码或 type: random 随机密码）
           password: 123

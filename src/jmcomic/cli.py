@@ -4,6 +4,7 @@ command-line usage
 1. jmcomic - download album/photo:
 
   $ jmcomic 123 456 p333 --option="D:/option.yml"
+  $ jmcomic 123 p333 --json
 
 2. jmv - view album detail (extract digits from text as album id, supports multiple ids & --json):
 
@@ -14,6 +15,7 @@ command-line usage
   $ jmv abc123141 --option="D:/option.yml"
 
 """
+import contextlib
 import importlib.util
 import os.path
 from typing import List, Optional
@@ -34,6 +36,8 @@ class JmcomicUI:
         self.option_path: Optional[str] = None
         self.progress_enabled = True
         self.dry_run = False
+        self.json_output = False
+        self._json_stdout = None
         self.raw_id_list: List[str] = []
         self.album_id_list: List[str] = []
         self.photo_id_list: List[str] = []
@@ -67,12 +71,19 @@ class JmcomicUI:
             action='store_true',
             help='preview mock downloads without network requests or file writes; ignores --option',
         )
+        parser.add_argument(
+            '--json',
+            action='store_true',
+            dest='json_output',
+            help='output structured JSON result to stdout and disable progress/stdout logs',
+        )
 
         args = parser.parse_args()
-        if args.dry_run and not args.progress_enabled:
+        if args.dry_run and not args.progress_enabled and not args.json_output:
             parser.error('--dry-run 用于预览进度条，不能与 --no-progress 同时使用')
         self.dry_run = args.dry_run
-        self.progress_enabled = args.progress_enabled
+        self.json_output = args.json_output
+        self.progress_enabled = False if self.json_output else args.progress_enabled
         option = args.option
         if len(option) == 0 or option == "''":
             self.option_path = None
@@ -83,6 +94,7 @@ class JmcomicUI:
         self.parse_raw_id()
 
     def parse_raw_id(self):
+        import sys
 
         def parse(text):
             from .jm_toolkit import JmcomicText
@@ -90,8 +102,12 @@ class JmcomicUI:
             try:
                 return JmcomicText.parse_to_jm_id(text)
             except Exception as e:
-                print(e.args[0])
-                exit(1)
+                if self.json_output:
+                    self._write_json(self.build_error_payload(e))
+                else:
+                    msg = e.args[0] if e.args else str(e)
+                    print(msg, file=sys.stderr)
+                sys.exit(1)
 
         for raw_id in self.raw_id_list:
             if raw_id.startswith('p'):
@@ -101,24 +117,157 @@ class JmcomicUI:
             else:
                 self.album_id_list.append(parse(raw_id))
 
-    def main(self):
-        self.parse_arg()
-        if self.dry_run:
-            if importlib.util.find_spec('rich') is None:
-                raise SystemExit('预览进度条需要 rich，请先执行：pip install rich')
-            from .jm_plugin import DownloadProgressPlugin
-            DownloadProgressPlugin.preview(self.album_id_list, self.photo_id_list)
-            return
+    def _write_json(self, payload: dict) -> None:
+        import json
+        import sys
 
-        from .api import create_option, JmOption
+        stream = self._json_stdout if self._json_stdout is not None else sys.stdout
+        print(json.dumps(payload, ensure_ascii=False, indent=2), file=stream)
+
+    @staticmethod
+    def download_result_to_dict(result) -> dict:
+        detail = result.detail
+        manifest = result.manifest
+        item_type = 'album' if detail.is_album() else 'photo'
+        duration = round(manifest.duration, 3) if manifest.duration is not None else None
+        data = {
+            'type': item_type,
+            'id': detail.id,
+            'name': detail.name,
+            'save_path': detail.save_path,
+            'duration': duration,
+            'manifest': {
+                'image_filepath_list': list(manifest.image_filepath_list),
+                'export_filepath_dict': {
+                    suffix: list(paths)
+                    for suffix, paths in manifest.export_filepath_dict.items()
+                },
+            },
+        }
+        if detail.is_photo():
+            data['album_id'] = detail.album_id
+        return data
+
+    @staticmethod
+    def failed_item_to_dict(download_type: str, jm_id: str, error: BaseException) -> dict:
+        from .jm_exception import PartialDownloadFailedException
+
+        data = {
+            'type': download_type,
+            'id': str(jm_id),
+            'error_type': type(error).__name__,
+            'message': str(error),
+        }
+        if isinstance(error, PartialDownloadFailedException) and error.downloader is not None:
+            data['failed_photo_count'] = len(error.downloader.download_failed_photo)
+            data['failed_image_count'] = len(error.downloader.download_failed_image)
+        return data
+
+    def build_json_payload(self, batch_pairs) -> dict:
+        succeeded = []
+        failed = []
+        for download_type, batch in batch_pairs:
+            if batch is None:
+                continue
+            for item in batch.succeeded:
+                succeeded.append(self.download_result_to_dict(item))
+            for jm_id, error in batch.failed.items():
+                failed.append(self.failed_item_to_dict(download_type, jm_id, error))
+
+        return {
+            'ok': len(failed) == 0,
+            'dry_run': False,
+            'option': self.option_path,
+            'requested': {
+                'albums': list(self.album_id_list),
+                'photos': list(self.photo_id_list),
+            },
+            'summary': {
+                'total': len(succeeded) + len(failed),
+                'succeeded': len(succeeded),
+                'failed': len(failed),
+            },
+            'succeeded': succeeded,
+            'failed': failed,
+        }
+
+    def build_dry_run_payload(self) -> dict:
+        return {
+            'ok': True,
+            'dry_run': True,
+            'option': None,
+            'requested': {
+                'albums': list(self.album_id_list),
+                'photos': list(self.photo_id_list),
+            },
+            'summary': {
+                'total': len(self.album_id_list) + len(self.photo_id_list),
+                'succeeded': 0,
+                'failed': 0,
+            },
+            'succeeded': [],
+            'failed': [],
+        }
+
+    def build_error_payload(self, error: BaseException) -> dict:
+        return {
+            'ok': False,
+            'dry_run': self.dry_run,
+            'option': None if self.dry_run else self.option_path,
+            'requested': {
+                'albums': list(self.album_id_list),
+                'photos': list(self.photo_id_list),
+            },
+            'summary': {
+                'total': len(self.album_id_list) + len(self.photo_id_list),
+                'succeeded': 0,
+                'failed': 0,
+            },
+            'succeeded': [],
+            'failed': [],
+            'error': {
+                'type': type(error).__name__,
+                'message': str(error),
+            },
+        }
+
+    @staticmethod
+    @contextlib.contextmanager
+    def _json_output_guard(output_stream):
+        import logging
+        import sys
+        from .jm_config import JmModuleConfig, jm_logger
+
+        prev_log_flag = JmModuleConfig.FLAG_ENABLE_JM_LOG
+        JmModuleConfig.FLAG_ENABLE_JM_LOG = False
+
+        saved_streams = []
+        for handler in jm_logger.handlers:
+            if isinstance(handler, logging.StreamHandler) and not isinstance(handler, logging.FileHandler):
+                if handler.stream in (output_stream, sys.__stdout__):
+                    saved_streams.append((handler, handler.setStream(sys.stderr)))
+
+        try:
+            with contextlib.redirect_stdout(sys.stderr):
+                yield
+        finally:
+            for handler, prev_stream in saved_streams:
+                if prev_stream is not None:
+                    handler.setStream(prev_stream)
+            JmModuleConfig.FLAG_ENABLE_JM_LOG = prev_log_flag
+
+    def _load_option_and_prepare(self):
+        from .api import create_option, JmModuleConfig, JmOption
         from .jm_task_context import jm_task_context
         # 通过任务上下文向 download_progress 插件透传 CLI 状态：
         # - cli_no_progress：用于提示 --no-progress 与配置中已启用插件的冲突；
+        # - cli_json_mode：--json 模式下禁止 download_progress 接管终端或替换下载器；
         # - progress_banner_state：暂存顶部提示面板的打印回调与补充提示，待完成插件启用和
         #   不可写目录回退检查后，统一输出到同一个顶部面板中，避免提示散落在面板外。
         banner_state = {'printer': None, 'extra_lines': []}
         with jm_task_context(
             cli_no_progress=not self.progress_enabled,
+            cli_json_mode=self.json_output,
             progress_banner_state=banner_state,
         ):
             if self.option_path is not None:
@@ -126,10 +275,50 @@ class JmcomicUI:
             else:
                 option = JmOption.default()
 
+            if self.json_output:
+                JmModuleConfig.FLAG_ENABLE_JM_LOG = False
+
             self.enable_download_progress(option)
             self.fallback_unwritable_base_dir(option)
-            if banner_state['printer'] is not None:
+            if not self.json_output and banner_state['printer'] is not None:
                 banner_state['printer'](banner_state['extra_lines'])
+
+        return option
+
+    def main(self):
+        import io
+        import sys
+        if isinstance(sys.stdout, io.TextIOWrapper):
+            sys.stdout.reconfigure(encoding='utf-8', errors='replace')
+        if isinstance(sys.stderr, io.TextIOWrapper):
+            sys.stderr.reconfigure(encoding='utf-8', errors='replace')
+
+        self.parse_arg()
+        if self.dry_run:
+            if self.json_output:
+                self._write_json(self.build_dry_run_payload())
+                return
+            if importlib.util.find_spec('rich') is None:
+                raise SystemExit('预览进度条需要 rich，请先执行：pip install rich')
+            from .jm_plugin import DownloadProgressPlugin
+            DownloadProgressPlugin.preview(self.album_id_list, self.photo_id_list)
+            return
+
+        if self.json_output:
+            output_stream = sys.stdout
+            self._json_stdout = output_stream
+            try:
+                with self._json_output_guard(output_stream):
+                    option = self._load_option_and_prepare()
+                    self.run(option)
+            except Exception as e:
+                self._write_json(self.build_error_payload(e))
+                sys.exit(1)
+            finally:
+                self._json_stdout = None
+            return
+
+        option = self._load_option_and_prepare()
 
         from .api import jm_log
         jm_log('command_line',
@@ -224,6 +413,8 @@ class JmcomicUI:
         from .jm_config import jm_log, jm_logger
         from .jm_task_context import JTC
         jm_log('command_line', msg)
+        if self.json_output:
+            return
 
         # 若处于 CLI 延迟面板上下文且进度插件已启用，将回退提示并入顶部 JMComic Progress 面板统一展示
         banner_state = JTC.get_context_value('progress_banner_state')
@@ -270,7 +461,7 @@ class JmcomicUI:
 
     @staticmethod
     def option_has_download_progress(option):
-        plugin_list = option.plugins.get('after_init', []) or []
+        plugin_list = option.get_effective_plugins('after_init')
         return any(plugin.get('plugin') == 'download_progress' for plugin in plugin_list)
 
     def run(self, option):
@@ -278,25 +469,26 @@ class JmcomicUI:
         from .api import download_album, download_photo
         from .jm_task_context import bind_jm_task_context
 
-        results = []
+        batch_pairs = []
         if len(self.album_id_list) == 0:
-            results.append(download_photo(self.photo_id_list, option))
+            batch_pairs.append(('photo', download_photo(self.photo_id_list, option)))
         elif len(self.photo_id_list) == 0:
-            results.append(download_album(self.album_id_list, option))
+            batch_pairs.append(('album', download_album(self.album_id_list, option)))
         else:
             # 同时下载album和photo
             from threading import Thread
+            slots = {'album': None, 'photo': None}
             errors = []
 
-            def run_task(fn, id_list):
+            def run_task(download_type, fn, id_list):
                 try:
-                    results.append(fn(id_list, option))
+                    slots[download_type] = fn(id_list, option)
                 except BaseException as e:
                     errors.append(e)
 
             tasks = [
-                Thread(target=bind_jm_task_context(run_task), args=(download_album, self.album_id_list)),
-                Thread(target=bind_jm_task_context(run_task), args=(download_photo, self.photo_id_list)),
+                Thread(target=bind_jm_task_context(run_task), args=('album', download_album, self.album_id_list)),
+                Thread(target=bind_jm_task_context(run_task), args=('photo', download_photo, self.photo_id_list)),
             ]
             for t in tasks:
                 t.start()
@@ -306,8 +498,17 @@ class JmcomicUI:
             if errors:
                 raise errors[0]
 
-        if any(res is not None and not res.all_succeeded for res in results):
+            batch_pairs.append(('album', slots['album']))
+            batch_pairs.append(('photo', slots['photo']))
+
+        has_failure = any(res is not None and not res.all_succeeded for _, res in batch_pairs)
+        if self.json_output:
+            self._write_json(self.build_json_payload(batch_pairs))
+
+        if has_failure:
             sys.exit(1)
+
+        return [res for _, res in batch_pairs if res is not None]
 
 
 def main():
@@ -508,10 +709,11 @@ class JmViewUI:
 
             if self.option_path is not None:
                 option = create_option(self.option_path)
-                if self.json_output:
-                    JmModuleConfig.FLAG_ENABLE_JM_LOG = False
             else:
                 option = JmOption.default()
+
+            if self.json_output:
+                JmModuleConfig.FLAG_ENABLE_JM_LOG = False
 
             client = option.new_jm_client()
             for album_id in album_ids:

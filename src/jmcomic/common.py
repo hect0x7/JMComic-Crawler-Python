@@ -11,6 +11,12 @@ from typing import (
 )
 from urllib.parse import urlsplit
 
+import yaml
+try:
+    from yaml import CDumper as YamlDumper, CSafeDumper as YamlSafeDumper, CSafeLoader as YamlSafeLoader
+except ImportError:
+    from yaml import Dumper as YamlDumper, SafeDumper as YamlSafeDumper, SafeLoader as YamlSafeLoader
+
 __all__ = [
     'time_stamp',
     'field_cache',
@@ -264,9 +270,8 @@ class PackerUtil:
 
         mode = cls.decide_mode(filepath)
         if mode == cls.mode_yml:
-            import yaml
             with open(filepath, 'w', encoding='utf-8') as f:
-                yaml.dump(obj, f, allow_unicode=True, indent=2)
+                yaml.dump(obj, f, Dumper=YamlDumper, allow_unicode=True, sort_keys=False, indent=2)
         elif mode == cls.mode_json:
             with open(filepath, 'w', encoding='utf-8') as f:
                 json.dump(cls.to_dict(obj), f, ensure_ascii=False, indent=2)
@@ -284,9 +289,8 @@ class PackerUtil:
 
         mode = cls.decide_mode(filepath)
         if mode == cls.mode_yml:
-            import yaml
             with open(filepath, 'r', encoding='utf-8') as f:
-                data = yaml.load(f, yaml.SafeLoader)
+                data = yaml.load(f, Loader=YamlSafeLoader)
         elif mode == cls.mode_json:
             with open(filepath, 'r', encoding='utf-8') as f:
                 data = json.load(f)
@@ -306,8 +310,7 @@ class PackerUtil:
     @classmethod
     def unpack_by_str(cls, text: str, mode: str = mode_yml, clazz: Optional[Type] = None) -> Tuple[Any, Any]:
         if mode in (cls.mode_yml, 'yaml'):
-            import yaml
-            data = yaml.load(text, yaml.SafeLoader)
+            data = yaml.load(text, Loader=YamlSafeLoader)
         elif mode == cls.mode_json:
             data = json.loads(text)
             if clazz is not None:

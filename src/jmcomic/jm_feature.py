@@ -33,6 +33,7 @@ class Feature:
     export_pdf: 'PluginFeature'
     export_zip: 'PluginFeature'
     export_long_img: 'PluginFeature'
+    export_metadata: 'PluginFeature'
 
     @property
     def jm_task_context(self) -> dict:
@@ -117,6 +118,21 @@ class PluginFeature(Feature):
             pinfo={'plugin': self.plugin_key, 'kwargs': plugin_kwargs},
         )
 
+    async def async_invoke(self, option: JmOption, when: str, **extra):
+        """异步执行此 Feature 对应的插件，原生支持插件的 async_invoke（如异步封面下载）。"""
+        pclass: type = JmModuleConfig.REGISTRY_PLUGIN.get(self.plugin_key)
+        ExceptionTool.require_true(pclass is not None,
+                                   f'PluginFeature 引用了未注册的插件: {self.plugin_key}, when {when}')
+
+        plugin_kwargs: dict = self._adapt_plugin_kwargs(option, when)
+
+        await option.invoke_plugin_async(
+            pclass=pclass,
+            kwargs=plugin_kwargs,
+            extra=extra,
+            pinfo={'plugin': self.plugin_key, 'kwargs': plugin_kwargs},
+        )
+
     def _adapt_plugin_kwargs(self, option: JmOption, when: str) -> dict:
         """
         根据 when 动态确定以下插件参数:
@@ -124,6 +140,9 @@ class PluginFeature(Feature):
         """
         from .jm_plugin import JmOptionPlugin
         kwargs = self.kwargs.copy()
+        if self.plugin_key == 'metadata':
+            return kwargs
+
         kwargs.setdefault('filename_rule', JmOptionPlugin.default_export_filename_rule(when == 'after_album'))
 
         # 动态适配导出目录：当且仅当用户未自定义目录时，根据插件类型自动将 dir 导向 option.dir_rule.base_dir
@@ -173,3 +192,4 @@ class FeatureChain:
 Feature.export_pdf = PluginFeature(Img2pdfPlugin.plugin_key)
 Feature.export_zip = PluginFeature(ZipPlugin.plugin_key)
 Feature.export_long_img = PluginFeature(LongImgPlugin.plugin_key)
+Feature.export_metadata = PluginFeature(MetadataPlugin.plugin_key)

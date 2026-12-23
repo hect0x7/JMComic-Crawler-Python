@@ -2,21 +2,16 @@
 
 ## 0. 最简单直接粗暴有效的方式
 
-使用插件`replace_path_string`：
-
-这个插件可以直接替换下载文件夹路径，配置示例如下（把如下配置放入option配置文件即可）：
+直接在 `dir_rule` 中配置 `replace`，对下载文件夹名做文本替换（把如下配置放入 option 配置文件即可）：
 
 ```yml
-plugins:
-  after_init:
-    - plugin: replace_path_string
-      kwargs:
-        replace: 
-          # {左边写你要替换的原文}: {右边写替换成什么文本}
-          kyockcho: きょくちょ
+dir_rule:
+  replace:
+    # {左边写你要替换的原文}: {右边写替换成什么文本}
+    kyockcho: きょくちょ
 ```
 
-该示例会把文件夹路径中所有`kyockcho`都变为`きょくちょ`，例如：
+该示例会把文件夹名中所有`kyockcho`都变为`きょくちょ`，例如：
 
 ```text
 旧路径：D:/a/[kyockcho]本子名称 - kyockcho/

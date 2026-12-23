@@ -20,7 +20,7 @@
 - [登录指南](tutorial/17_login.md)
 - [下载进度条](tutorial/15_download_progress.md)
 - [Async API用法](tutorial/14_async_usage.md)
-- [下载后转为 PDF / ZIP / 长图](tutorial/13_export_and_feature.md)
+- [下载后导出 PDF / ZIP / 长图 / 元数据](tutorial/13_export_and_feature.md)
 - [option配置以及插件写法](./option_file_syntax.md)
 
 ## 特殊用法教程

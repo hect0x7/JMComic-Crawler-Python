@@ -27,21 +27,21 @@
 
 
 > 本プロジェクトは、JMのクローラー用のPython APIをカプセル化したものです。
-> 
+>
 > 数行のPythonコードだけで、JM上のアルバムをローカルへダウンロードすることができます。ダウンロードされた画像は完全に処理済みです。
-> 
+>
 > **🧭 クイックガイド**
 > - [チュートリアル: GitHub Actionsを使ってダウンロードする](../docs/sources/tutorial/1_github_actions.md)
 > - [チュートリアル: お気に入りのデータをエクスポートしてダウンロードする](../docs/sources/tutorial/10_export_favorites.md)
-> - [チュートリアル: ダウンロード後に PDF / ZIP / 縦長画像へ変換する](../docs/sources/tutorial/13_export_and_feature.md)
+> - [チュートリアル: ダウンロード後に PDF / ZIP / 縦長画像 / メタデータへ出力する](../docs/sources/tutorial/13_export_and_feature.md)
 > - [タワーブロードキャスト: 機長のみなさん、参加とコード提供を歓迎します](../../.github/CONTRIBUTING.md)
-> 
+>
 > **ご案内：JMのサーバー負荷を軽減するため、一度に大量のダウンロードは控えてください 🙏🙏🙏**
 
 
 <div align="center">
 
-https://github.com/user-attachments/assets/63ba2016-ee93-4133-a3e1-31ea6783c400
+https://github.com/user-attachments/assets/92069def-5d5b-468f-b8a7-bc7fbd2887a0
 
 </div>
 
@@ -52,25 +52,20 @@ https://github.com/user-attachments/assets/63ba2016-ee93-4133-a3e1-31ea6783c400
 ![introduction.jpg](https://raw.githubusercontent.com/hect0x7/hect0x7/master/images/jmcomic-intro-main.png)
 </details>
 
-
 ## プロジェクトの紹介
 
-本プロジェクトのコア機能は「アルバムのダウンロード」です。
+本プロジェクトはアルバムのダウンロード機能から始まり、現在は JMComic の Web 版・モバイル版における主要な機能を幅広くカバーし、同期（Sync）と非同期（Async）の 2 種類の Python API を提供しています。
 
-これを基に、使いやすく、拡張性が高く、また特殊なダウンロード要求にも対応できるフレームワークを設計しました。
+![JMComic 機能一覧](https://raw.githubusercontent.com/hect0x7/hect0x7/master/images/jmcomic-features.png)
 
-現在、主要機能の実装は比較的安定しており、プロジェクトはメンテナンス段階にあります。
-
-ダウンロード機能以外にも、必要に応じて他のJMインターフェースも実装しています。既存の機能は以下の通りです：
-
-- ログイン
-- アルバム検索（すべての検索条件をサポート）
-- アルバムコメントの取得（返信、ネタバレ表示を含む）
-- カテゴリ / ランキング
-- アルバム / 各チャプター（エピソード）の詳細を取得
-- 画像のダウンロードおよびデコード
-- 個人のお気に入り
-- インターフェースの暗号化・復号化（APP API）
+| モジュール | 主な機能 |
+| --- | --- |
+| **ダウンロード** | アルバム全体 / 単一チャプター / 一括ダウンロード、画像の復号・復元、フォーマット変換、[PDF / ZIP / 縦長画像 / メタデータの出力](../docs/sources/tutorial/13_export_and_feature.md) |
+| **ディスカバリー** | アルバム・チャプター詳細、検索、人気タグ、カテゴリ別ランキング、今週のピックアップ、連載更新、ランダムおすすめ（[よく使うサンプル](../docs/sources/tutorial/0_common_usage.md)） |
+| **コメント** | サイト全体・アルバムコメントの閲覧、投稿 / 返信 / 削除 |
+| **アカウント** | [ログイン](../docs/sources/tutorial/17_login.md)、お気に入り管理、いいね、閲覧履歴、更新追跡、お気に入りタグ、ユーザー情報、デイリーチェックイン・補完チェックイン |
+| **プラグイン** | [カラー進捗バー](../docs/sources/tutorial/15_download_progress.md)、[お気に入りエクスポート](../docs/sources/tutorial/10_export_favorites.md)、ブラウザ Cookie 自動ログイン、差分更新チェック、表紙ダウンロード、Calibre メタデータ、メール通知など [20 種類以上の内蔵プラグイン](../docs/sources/tutorial/6_plugin.md) |
+| **利用形態** | 同期 & [非同期 API](../docs/sources/tutorial/14_async_usage.md)、Web 版 & モバイル版クライアント、[`jmcomic` / `jmv` コマンドライン](../docs/sources/tutorial/2_command_line.md)、[GitHub Actions](../docs/sources/tutorial/1_github_actions.md) |
 
 ## インストール手順
 
@@ -96,7 +91,13 @@ https://github.com/user-attachments/assets/63ba2016-ee93-4133-a3e1-31ea6783c400
 
 ```python
 import jmcomic  # モジュールのインポート（事前にインストール必須）
+
 jmcomic.download_album('123')  # ダウンロードしたいアルバムのIDを渡し、アルバム全体をローカルにダウンロード
+
+# Async API も利用可能（詳細はチュートリアルを参照: https://jmcomic.readthedocs.io/zh-cn/latest/tutorial/14_async_usage/）
+import asyncio
+
+asyncio.run(jmcomic.download_album_async('123'))
 ```
 
 上記の `download_album` メソッドには `option` パラメータが用意されており、JMのドメイン名、ネットワークプロキシ、画像のフォーマット変換、プラグインなどのダウンロード設定を管理できます。
@@ -131,18 +132,20 @@ jmcomic.download_album(123, option)
 ```
 
 ### 3. コマンドラインの使用
+
+> [!TIP]
 > 単にアルバムをダウンロードするだけなら、コマンドラインを使用する方が前述の方法よりもシンプルかつ直接的です。
-> 
-> 例えば、Windowsでは `win+r` キーを押して `jmcomic xxx` と入力するだけでダウンロードできます。
+>
+> 例えば、Windowsでは `Win + R` キーを押して `jmcomic xxx` と入力するだけでダウンロードできます。
 
-例：
-
-アルバム123をダウンロードするコマンド
+例：アルバム 123 をダウンロードするコマンド
 
 ```sh
 jmcomic 123
 ```
-アルバム123のチャプター456をダウンロードするコマンド
+
+アルバム 123 とチャプター 456 を同時にダウンロードするコマンド
+
 ```sh
 jmcomic 123 p456
 ```
@@ -155,21 +158,23 @@ a. コマンドライン引数 `--option` 経由で設定ファイルのパス�
 jmcomic 123 --option="D:/a.yml"
 ```
 
-b. 環境変数 `JM_OPTION_PATH` にオプションファイルのパスを設定（推奨）
+b. コマンドはそのままで、環境変数 `JM_OPTION_PATH` にオプションファイルのパスを設定（推奨）
 
-> 環境変数の設定方法は Google 等で検索してください。または powershell コマンドを使用: `setx JM_OPTION_PATH "D:/a.yml"` (再起動後に反映されます)
+> [!TIP]
+> 環境変数の設定方法は Google 等で検索してください。または PowerShell コマンド `setx JM_OPTION_PATH "D:/a.yml"` を実行してください（再起動後に反映されます）。
 
-```sh
-jmcomic 123
-```
+さらに、`jmcomic` には見やすい進捗バー機能が標準で組み込まれています（デフォルト有効）。追加依存パッケージ `pip install rich` をインストールすると次のように表示されます：
 
+![jmcomic コマンドラインダウンロード進捗](../docs/sources/images/download_progress_terminal.png)
 
+詳しい設定方法はドキュメントを参照してください：[ダウンロード進捗バーを有効にする](../docs/sources/tutorial/15_download_progress.md)
 
 ### 4. アルバムの詳細を確認する（jmv コマンド）
 
+> [!NOTE]
 > `jmv` コマンドは、ダウンロードせずにアルバムの詳細を素早く確認するために使用します。
-> 
-> **利用シーン**: どこかのサイトで*謎の番号*を見かけ、それが何のアルバムかすぐに確認したい時。元のテキストをコピーし、Win+Rを押して `jmv [貼り付けた内容]` と入力するだけです。
+>
+> **利用シーン**: どこかのサイトで*謎の番号*を見かけ、それが何のアルバムかすぐに確認したい時。元のテキストをコピーし、`Win + R` を押して `jmv [貼り付けた内容]` と入力するだけです。
 >
 > 任意のテキストから数値を抽出し、それを番号として扱うことができるため、さまざまな形式の番号をそのまま貼り付けるのに便利です。
 
@@ -185,8 +190,9 @@ jmv 350これ見たことない234
 # Optionファイルを指定する (環境変数もサポート、使用法は上記と同様)
 jmv 350234 --option="D:/a.yml"
 
-# -y パラメータ: 実行後、Enterキーの確認を待たずに直接終了する
-jmv 350234 -y
+# 複数の番号をまとめて検索可能。-y で Enter 確認をスキップ、--json で構造化 JSON を出力（全オプションは jmv -h を参照）
+jmv 350234 JM438516 -y
+jmv 350234 --json
 ```
 
 出力イメージ：
@@ -223,6 +229,8 @@ jmv 350234 -y
 
 ドキュメントのトップページをご覧ください → [jmcomic.readthedocs.io](https://jmcomic.readthedocs.io/zh-cn/latest)
 
+または GitHub リポジトリ内のドキュメントを参照してください → [github-repo-docs](https://github.com/hect0x7/JMComic-Crawler-Python/blob/master/assets/docs/sources/tutorial/0_common_usage.md)
+
 （ヒント: jmcomicは多数のダウンロード設定項目を提供しています。大部分のダウンロード要件については、関連する項目やプラグインを探すことで実現できる可能性が高いです。）
 
 ## プロジェクトの特色
@@ -238,7 +246,6 @@ jmv 350234 -y
 - **Web版**と**モバイル版**の2つのクライアントをサポートし、設定から簡単に切り替え可能（**モバイル版はIP制限がなく圧倒的な互換性を持ち、Web版はエリア制限があるものの高効率**）
 - **自動再試行およびドメイン切り替えメカニズム**のサポート
 - ダウンロードタスク単位での構造化ログ収集に対応
-- **マルチスレッドダウンロード**（各画像ごとにスレッドの細分化が可能。驚異的な効率）
 - **強力な設定オプション**
 
   - カスタマイズ無しでもシームレスに動作。
@@ -270,9 +277,9 @@ jmv 350234 -y
 * `tests`: テスト環境（`unittest`を利用した構成）
 * `usage`: 使い方・使用例を実装したスクリプト類
 
-## 特別な感謝
+## 参考プロジェクトへの謝辞
 
-### 画像分割と連結アルゴリズム + JMモバイル版APIの実装と参照
+### 初期の画像分割アルゴリズム + モバイル版 API
 
 <a href="https://github.com/tonquer/JMComic-qt">
   <picture>
@@ -284,7 +291,7 @@ jmv 350234 -y
 
 ## jmcomic を使用しているプロジェクト
 
-<a href="https://github.com/hect0x7/hect0x7/tree/used-by">
+<a href="https://github.com/hect0x7/JMComic-Crawler-Python/network/dependents">
   <picture>
     <source media="(prefers-color-scheme: dark)" srcset="https://raw.githubusercontent.com/hect0x7/hect0x7/used-by/showcase/ja-dark.svg" />
     <source media="(prefers-color-scheme: light)" srcset="https://raw.githubusercontent.com/hect0x7/hect0x7/used-by/showcase/ja-light.svg" />
