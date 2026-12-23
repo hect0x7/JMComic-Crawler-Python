@@ -821,7 +821,7 @@ def serialize_metadata_opf(
             add('subject', tag)
     add('description', album.description or '')
     add('date', album.pub_date or '')
-    add('identifier', f'jmcomic:{album.id}', f' opf:scheme={quoteattr(str(identifier_scheme))}')
+    add('identifier', f'jmcomic:{album.id}', f' id="uuid_id" opf:scheme={quoteattr(str(identifier_scheme))}')
 
     for key in sorted(extra_fields, key=str):
         key_str = str(key)

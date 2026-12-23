@@ -411,6 +411,7 @@ class TestJmMetadata(unittest.TestCase):
             with open(legacy_opf, encoding='utf-8') as f:
                 legacy_xml = f.read()
             self.assertIn('<dc:language>zh</dc:language>', legacy_xml)
+            self.assertIn('id="uuid_id"', legacy_xml)
             self.assertIn('jmcomic:422866', legacy_xml)
             self.assertTrue(any('not_a_dc_field' in entry for entry in ignored_logs))
 

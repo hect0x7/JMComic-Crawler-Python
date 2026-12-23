@@ -176,6 +176,25 @@ class TestJmImplicitPluginsAndInlineRules(unittest.TestCase):
                 os.path.normcase(os.path.join(tmp, 'cover.jpg')),
             )
 
+            # 3) 字典写法支持自定义 size 与 dir_rule
+            recorded.clear()
+            opt_dict = JmOption.construct({
+                'dir_rule': {'rule': 'Bd / Ptitle', 'base_dir': tmp},
+                'download': {
+                    'cover': {
+                        'size': '_3x4',
+                        'dir_rule': {'base_dir': tmp, 'rule': 'Bd / covers / {Aid}_cover.jpg'},
+                    },
+                },
+            })
+            opt_dict.call_all_plugin('after_album', album=album, downloader=downloader)
+            self.assertEqual(len(recorded), 1)
+            self.assertEqual(recorded[0][2], '_3x4')
+            self.assertEqual(
+                os.path.normcase(recorded[0][1]),
+                os.path.normcase(os.path.join(tmp, 'covers', '123456_cover.jpg')),
+            )
+
     def test_explicit_download_cover_wins_over_implicit_shortcut(self):
         album, photo = _make_album_and_photo()
         recorded = []
