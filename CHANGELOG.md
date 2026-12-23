@@ -5,7 +5,7 @@
 条目分类参考 [Keep a Changelog](https://keepachangelog.com/zh-CN/1.0.0/)，
 版本号遵循 [语义化版本](https://semver.org/lang/zh-CN/)。
 
-## [2.7.17] - 2026-12-21
+## [2.7.17] - 2026-12-23
 
 ### Summary
 
@@ -15,7 +15,7 @@
 
 - 新增漫画元数据导出与读取能力（支持通过 `download.metadata`、`metadata` 插件或 `Feature.export_metadata` 启用）：按章节在对应图片目录下生成 `jms`（默认 `meta_jm.yml`，插件中可切换为 `meta_jm.json`，记录该章节与所属本子的基础信息）、`comicinfo`（`ComicInfo.xml`，适配 Komga / Kavita / Mihon 等阅读器）与 `calibre`（`metadata.opf`，优先调用已安装的 `jmcomic-calibre`，未安装时自动使用内置实现，开箱即用），且不写入收藏、点赞等个人隐私信息；同时顶层导出 `read_dir_metadata`、`read_metadata_file`、`find_metadata_files` 与 `parse_metadata_*` 等元数据读取函数，便于第三方工具直接解析本地元数据。
 - 新增一组开箱即用的 `option` 常规快捷配置：
-  - `download.cover`：下载本子时顺带保存封面 `cover.jpg`（支持 `true` 或指定尺寸如 `'_3x4'`）；`download_cover` 插件也支持省略路径规则自动落盘。
+  - `download.cover`：下载本子时顺带保存封面 `cover.jpg`（支持 `true`、指定尺寸如 `'_3x4'` 或字典自定义尺寸与路径规则）；`download_cover` 插件也支持省略路径规则自动落盘。
   - `download.progress`：一键开启终端下载进度条（支持 `true` 或自定义日志参数），启动时自动校验 `rich` 依赖。
   - `dir_rule.replace` 与 `download.image.allowed_suffix`：直接在目录与图片配置中完成文件夹名文本替换和原始后缀白名单过滤，继续兼容旧的 `replace_path_string` 与 `image_suffix_filter` 插件配置。
 - `jmcomic` 命令行新增 `--json` 选项：向标准输出返回结构化 JSON 结果（包含成功/失败明细、文件清单与异常信息），支持 `--dry-run --json` 离线预览，并自动关闭进度条与隔离日志输出，避免污染 `stdout`。
