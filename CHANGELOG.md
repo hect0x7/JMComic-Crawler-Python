@@ -13,7 +13,7 @@
 
 ### Added
 
-- 新增漫画元数据导出与读取能力（支持通过 `download.metadata`、`metadata` 插件或 `Feature.export_metadata` 启用）：按章节在对应图片目录下生成 `jms`（默认 `meta_jm.yml`，插件中可切换为 `meta_jm.json`，记录该章节与所属本子的基础信息）、`comicinfo`（`ComicInfo.xml`，适配 Komga / Kavita / Mihon 等阅读器）与 `calibre`（`metadata.opf`），且不写入收藏、点赞等个人隐私信息；同时顶层导出 `read_dir_metadata`、`read_metadata_file`、`find_metadata_files` 与 `parse_metadata_*` 等元数据读取函数，便于第三方工具直接解析本地元数据。
+- 新增漫画元数据导出与读取能力（支持通过 `download.metadata`、`metadata` 插件或 `Feature.export_metadata` 启用）：按章节在对应图片目录下生成 `jms`（默认 `meta_jm.yml`，插件中可切换为 `meta_jm.json`，记录该章节与所属本子的基础信息）、`comicinfo`（`ComicInfo.xml`，适配 Komga / Kavita / Mihon 等阅读器）与 `calibre`（`metadata.opf`，优先调用已安装的 `jmcomic-calibre`，未安装时自动使用内置实现，开箱即用），且不写入收藏、点赞等个人隐私信息；同时顶层导出 `read_dir_metadata`、`read_metadata_file`、`find_metadata_files` 与 `parse_metadata_*` 等元数据读取函数，便于第三方工具直接解析本地元数据。
 - 新增一组开箱即用的 `option` 常规快捷配置：
   - `download.cover`：下载本子时顺带保存封面 `cover.jpg`（支持 `true` 或指定尺寸如 `'_3x4'`）；`download_cover` 插件也支持省略路径规则自动落盘。
   - `download.progress`：一键开启终端下载进度条（支持 `true` 或自定义日志参数），启动时自动校验 `rich` 依赖。
@@ -23,7 +23,7 @@
 ### Changed
 
 - `jmcomic` 命令行在下载全部失败、部分失败、车号解析失败或遇到配置/运行异常时返回非零退出码（`1`），不再以退出码 `0` 静默结束。
-- ZIP 打包、PDF 导出与删除原图清理自动联动处理本次生成的元数据文件；当全部图片被后缀规则过滤时，PDF 与长图导出不再扫描或误删目录中的历史旧图。
+- ZIP 打包、PDF 导出（默认将书名/作者/简介/标签写入 PDF 文档属性，支持通过 `write_metadata: false` 关闭）与删除原图清理自动联动处理本次生成的元数据文件；当全部图片被后缀规则过滤时，PDF 与长图导出不再扫描或误删目录中的历史旧图。
 - 读写 YAML 配置文件与元数据时优先启用 C 扩展加速，导出配置文件时保留字典原有键顺序。
 - 配置文件说明及目录命名、下载进度条、导出 Feature 教程同步更新为最新写法。
 

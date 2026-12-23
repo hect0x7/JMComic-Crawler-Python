@@ -1908,6 +1908,8 @@ class Img2pdfPlugin(JmOptionPlugin):
             return cls.plugin_dependencies
         return cls.plugin_dependencies + cls.encrypt_dependencies(encrypt)
 
+    write_metadata: bool = True
+
     @classmethod
     def encrypt_dependencies(cls, encrypt: dict) -> tuple:
         return ('pikepdf',)
@@ -1921,6 +1923,7 @@ class Img2pdfPlugin(JmOptionPlugin):
                dir_rule=None,
                delete_original_file=False,
                encrypt=None,
+               write_metadata: bool = True,
                **kwargs,
                ):
         if photo is None and album is None:
@@ -1937,6 +1940,7 @@ class Img2pdfPlugin(JmOptionPlugin):
 
         self.downloader = downloader
         self.delete_original_file = delete_original_file
+        self.write_metadata = write_metadata
 
         # 处理生成的pdf文件的路径
         pdf_filepath = self.decide_filepath(album, photo, filename_rule, 'pdf', pdf_dir, dir_rule)
@@ -2002,7 +2006,7 @@ class Img2pdfPlugin(JmOptionPlugin):
             self.log(f'所有文件夹都不存在图片，无法生成pdf：{raw_dirs}', 'error')
             return
 
-        pdf_meta_kwargs = self._build_pdf_metadata_kwargs(album, photo)
+        pdf_meta_kwargs = self._build_pdf_metadata_kwargs(album, photo) if self.write_metadata else {}
 
         try:
             pdf_bytes = img2pdf.convert(img_path_ls, **pdf_meta_kwargs)
@@ -2535,8 +2539,7 @@ class CalibreMetadataPlugin(JmOptionPlugin):
     通常挂在 after_album 上，每个本子在其目录下生成一份 metadata.opf，
     Calibre 导入（从 OPF 读元数据）时可以自动带上书名、作者、标签、简介和封面。
 
-    OPF 的生成逻辑由 jmcomic-calibre 提供，
-    避免同一份 XML 拼接逻辑在两处各维护一份。
+    OPF 的生成优先委托已安装的 jmcomic-calibre，未安装时自动回落内置实现（开箱即用）。
 
     配置示例：
 
@@ -2559,7 +2562,7 @@ class CalibreMetadataPlugin(JmOptionPlugin):
     - include_cover 依赖 downloader（after_album 阶段自动传入）
     """
     plugin_key = 'calibre_metadata'
-    plugin_dependencies = (('jmcomic_calibre', 'jmcomic-calibre'),)
+    plugin_dependencies = ()
 
     def invoke(self,
                dir_rule: dict,
@@ -2569,17 +2572,14 @@ class CalibreMetadataPlugin(JmOptionPlugin):
                include_cover=False,
                fields=None,
                **kwargs) -> None:
-        prepared = self._prepare_opf_export(dir_rule, album, photo)
-        if prepared is None:
-            return
-        jmcomic_calibre, opf_path = prepared
+        opf_path = self._prepare_opf_export(dir_rule, album, photo)
 
         # 处理封面下载
         if include_cover:
             cover_path = self._decide_cover_path(opf_path)
             self.download_cover_if_needed(album.id, cover_path, downloader)
 
-        self._export_opf(jmcomic_calibre, album, opf_path, fields, include_cover)
+        self._export_opf(album, opf_path, fields, include_cover)
 
     async def async_invoke(self,
                            dir_rule: dict,
@@ -2589,10 +2589,7 @@ class CalibreMetadataPlugin(JmOptionPlugin):
                            include_cover=False,
                            fields=None,
                            **kwargs) -> None:
-        prepared = self._prepare_opf_export(dir_rule, album, photo)
-        if prepared is None:
-            return
-        jmcomic_calibre, opf_path = prepared
+        opf_path = self._prepare_opf_export(dir_rule, album, photo)
 
         # 处理封面下载
         if include_cover:
@@ -2602,24 +2599,15 @@ class CalibreMetadataPlugin(JmOptionPlugin):
         import asyncio
         await asyncio.to_thread(
             self._export_opf,
-            jmcomic_calibre,
             album,
             opf_path,
             fields,
             include_cover,
         )
 
-    def _prepare_opf_export(self, dir_rule: dict, album: JmAlbumDetail, photo: JmPhotoDetail):
+    def _prepare_opf_export(self, dir_rule: dict, album: JmAlbumDetail, photo: JmPhotoDetail) -> str:
         self.require_param(album, '本插件需在after_album阶段使用，需要album参数')
-
-        try:
-            import jmcomic_calibre
-        except ImportError:
-            self.warning_lib_not_install('jmcomic-calibre')
-            return None
-
-        opf_path = self.decide_filepath(album, photo, None, None, None, dir_rule)
-        return jmcomic_calibre, opf_path
+        return self.decide_filepath(album, photo, None, None, None, dir_rule)
 
     @staticmethod
     def _decide_cover_path(opf_path: str) -> str:
@@ -2643,8 +2631,9 @@ class CalibreMetadataPlugin(JmOptionPlugin):
         decode_executor = downloader.get_decode_executor() if isinstance(downloader, JmAsyncDownloader) else None
         await downloader.client.download_album_cover(album_id, cover_path, '', decode_executor=decode_executor)
 
-    def _export_opf(self, jmcomic_calibre, album: JmAlbumDetail, opf_path: str, fields, include_cover: bool):
-        jmcomic_calibre.export_opf(
+    def _export_opf(self, album: JmAlbumDetail, opf_path: str, fields, include_cover: bool):
+        from .jm_metadata import export_album_opf
+        export_album_opf(
             album=album,
             opf_path=opf_path,
             fields=fields,
@@ -2663,7 +2652,7 @@ class MetadataPlugin(JmOptionPlugin):
     面向用户的目标（targets）：
     - jms（默认）：给 jm-view-server 及本地阅读使用（默认 meta_jm.yml，可通过 jms_format='json' 切换）
     - comicinfo：ComicInfo.xml（Komga / Kavita / Mihon 等漫画阅读器通用）
-    - calibre：metadata.opf（复用 jmcomic-calibre）
+    - calibre：metadata.opf（优先使用 jmcomic-calibre，未安装时自动使用内置实现）
 
     可通过以下三处统一启用：
     1. option 快捷配置：download.metadata: true 或 ['jms', 'comicinfo', 'calibre']
@@ -2672,14 +2661,6 @@ class MetadataPlugin(JmOptionPlugin):
     """
     plugin_key = 'metadata'
     plugin_dependencies = ()
-
-    @classmethod
-    def required_dependencies_for(cls, kwargs: dict) -> tuple:
-        from .jm_metadata import METADATA_TARGET_CALIBRE, normalize_metadata_targets
-        targets = normalize_metadata_targets(kwargs.get('targets', 'jms'))
-        if METADATA_TARGET_CALIBRE in targets:
-            return (('jmcomic_calibre', 'jmcomic-calibre'),)
-        return ()
 
     def _on_opf_ignored(self, key, allowed):
         self.log(
@@ -2760,8 +2741,6 @@ class MetadataPlugin(JmOptionPlugin):
                 and downloader is not None
                 and downloader.client is not None
             ):
-                # 先校验 jmcomic_calibre 可导入再下载封面，与同步路径保持一致
-                import jmcomic_calibre  # noqa: F401
                 cover_path = os.path.join(target_dir, 'cover.jpg')
                 if not os.path.exists(cover_path):
                     decode_executor = downloader.get_decode_executor() if isinstance(downloader, JmAsyncDownloader) else None

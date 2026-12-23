@@ -4,7 +4,7 @@
 面向用户的目标（targets）：
 - jms：给 jm-view-server 及本地阅读使用（默认写出 meta_jm.yml，可在插件中切换 jms_format='json'）
 - comicinfo：ComicInfo.xml（Komga / Kavita / Mihon 等漫画阅读器通用）
-- calibre：metadata.opf（委托 jmcomic-calibre 生成，供 Calibre 导入）
+- calibre：metadata.opf（优先使用 jmcomic-calibre，未安装时自动使用内置实现，供 Calibre 导入）
 """
 from __future__ import annotations
 
@@ -14,13 +14,21 @@ import os
 import re
 import tempfile
 import xml.etree.ElementTree as ET
+from collections.abc import Callable
 from typing import Any
+from xml.sax.saxutils import escape, quoteattr
 
 import yaml
 
 from .common import YamlSafeDumper, YamlSafeLoader
 
 METADATA_SCHEMA_VERSION = 1
+
+DUBLIN_CORE_ELEMENTS: frozenset[str] = frozenset({
+    'title', 'creator', 'subject', 'description', 'publisher',
+    'contributor', 'date', 'type', 'format', 'identifier',
+    'source', 'language', 'relation', 'coverage', 'rights',
+})
 
 METADATA_TARGET_JMS = 'jms'
 METADATA_TARGET_COMICINFO = 'comicinfo'
@@ -772,6 +780,108 @@ def read_dir_metadata(dirpath: str) -> dict[str, Any] | None:
     return None
 
 
+def serialize_metadata_opf(
+    album,
+    *,
+    fields: dict[str, Any] | None = None,
+    include_cover: bool = False,
+    cover_filename: str = 'cover.jpg',
+    identifier_scheme: str = 'JMCOMIC',
+    on_ignored: Callable[[str, frozenset[str]], None] | None = None,
+) -> str:
+    """将本子对象序列化为 Calibre 可识别的 OPF 2.0 XML 文本（内置零依赖兜底实现）。"""
+    extra_fields = dict(fields or {})
+    title = str(extra_fields.pop('title', album.name or album.id))
+    authors = [str(a).strip() for a in (album.authors or []) if str(a).strip()]
+    if not authors and album.author:
+        authors = [str(album.author).strip()]
+    if 'author' in extra_fields:
+        authors = [str(extra_fields.pop('author'))]
+    if not authors:
+        authors = ['JMComic']
+
+    lines = [
+        '<?xml version="1.0" encoding="utf-8"?>',
+        '<package xmlns="http://www.idpf.org/2007/opf" version="2.0" unique-identifier="uuid_id">',
+        '  <metadata xmlns:dc="http://purl.org/dc/elements/1.1/" xmlns:opf="http://www.idpf.org/2007/opf">',
+    ]
+    written: set[str] = set()
+
+    def add(tag: str, text: Any, attr: str = '') -> None:
+        if text in (None, ''):
+            return
+        lines.append(f'    <dc:{tag}{attr}>{escape(str(text))}</dc:{tag}>')
+        written.add(tag)
+
+    add('title', title)
+    for author in authors:
+        add('creator', author, ' opf:role="aut"')
+    for tag in (album.tags or []):
+        if tag:
+            add('subject', tag)
+    add('description', album.description or '')
+    add('date', album.pub_date or '')
+    add('identifier', f'jmcomic:{album.id}', f' opf:scheme={quoteattr(str(identifier_scheme))}')
+
+    for key in sorted(extra_fields, key=str):
+        key_str = str(key)
+        if key_str not in DUBLIN_CORE_ELEMENTS:
+            if on_ignored is not None:
+                on_ignored(key_str, DUBLIN_CORE_ELEMENTS)
+            continue
+        if key_str in written:
+            continue
+        add(key_str, extra_fields[key])
+
+    if include_cover and cover_filename:
+        lines.append('    <meta name="cover" content="cover-image"/>')
+
+    lines.append('  </metadata>')
+
+    if include_cover and cover_filename:
+        lines.append('  <manifest>')
+        lines.append(
+            f'    <item id="cover-image" href={quoteattr(cover_filename)} media-type="image/jpeg"/>'
+        )
+        lines.append('  </manifest>')
+
+    lines.append('</package>')
+    return '\n'.join(lines) + '\n'
+
+
+def export_album_opf(
+    album,
+    opf_path: str,
+    *,
+    fields: dict[str, Any] | None = None,
+    include_cover: bool = False,
+    on_ignored: Callable[[str, frozenset[str]], None] | None = None,
+) -> str:
+    """
+    导出 Calibre metadata.opf：优先调用已安装的 jmcomic-calibre，未安装时自动回落内置实现。
+    """
+    try:
+        import jmcomic_calibre
+    except ImportError:
+        xml = serialize_metadata_opf(
+            album,
+            fields=fields,
+            include_cover=include_cover,
+            on_ignored=on_ignored,
+        )
+        atomic_write_text(opf_path, xml)
+        return opf_path
+
+    jmcomic_calibre.export_opf(
+        album=album,
+        opf_path=opf_path,
+        fields=fields,
+        include_cover=include_cover,
+        on_ignored=on_ignored,
+    )
+    return opf_path
+
+
 def write_photo_metadata_entries(
     target_dir: str,
     photo,
@@ -814,13 +924,12 @@ def write_photo_metadata_entries(
                 if on_warning:
                     on_warning(f'metadata[calibre]: 缺少 album 信息，跳过为 photo-{photo.photo_id} 生成 metadata.opf')
                 continue
-            import jmcomic_calibre
             include_cover = bool(calibre_include_cover)
             cover_path = os.path.join(os.path.dirname(filepath), 'cover.jpg')
             if download_cover and include_cover and downloader is not None and downloader.client is not None:
                 if not os.path.exists(cover_path):
                     downloader.client.download_album_cover(album_obj.id, cover_path, '')
-            jmcomic_calibre.export_opf(
+            export_album_opf(
                 album=album_obj,
                 opf_path=filepath,
                 fields=calibre_fields,

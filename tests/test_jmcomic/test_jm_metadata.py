@@ -369,12 +369,78 @@ class TestJmMetadata(unittest.TestCase):
             self.assertTrue(os.path.isfile(os.path.join(img_dir, '311002.png')))
             self.assertFalse(os.path.exists(long_photo_dir))
 
-    def test_metadata_plugin_dependencies_for_calibre(self):
-        self.assertEqual(MetadataPlugin.required_dependencies_for({'targets': ['jms', 'comicinfo']}), ())
-        self.assertEqual(
-            MetadataPlugin.required_dependencies_for({'targets': ['jms', 'calibre']}),
-            (('jmcomic_calibre', 'jmcomic-calibre'),),
+    def test_calibre_opf_builtin_fallback_for_metadata_and_legacy_plugin(self):
+        from jmcomic.jm_plugin import CalibreMetadataPlugin
+        self.assertEqual(MetadataPlugin.required_dependencies_for({'targets': ['jms', 'comicinfo', 'calibre']}), ())
+        self.assertEqual(CalibreMetadataPlugin.plugin_dependencies, ())
+
+        album = _make_album(album_id='422866', multi=False)
+        photo = _make_photo(album=album, photo_id='422866', sort=1, name='单章')
+
+        # 未安装 jmcomic_calibre 时，metadata[calibre] 与老 calibre_metadata 插件均应走内置实现正常落盘
+        with tempfile.TemporaryDirectory() as tmpdir, patch.dict(sys.modules, {'jmcomic_calibre': None}):
+            option = JmOption.construct({
+                'dir_rule': {'rule': 'Bd / Aid / Ptitle', 'base_dir': tmpdir},
+                'download': {'metadata': ['calibre']},
+            })
+            dl = _make_sync_downloader(option)
+            dl.begin_manifest(album)
+            photo_dir = _register_downloaded_images(dl, option, photo)
+            dl.after_photo(photo)
+            opf_path = os.path.join(photo_dir, 'metadata.opf')
+            self.assertTrue(os.path.isfile(opf_path))
+            parsed = read_metadata_file(opf_path)
+            self.assertEqual(parsed['album_id'], '422866')
+            self.assertEqual(parsed['name'], album.name)
+            self.assertEqual(parsed['authors'], ['作者A', '作者B'])
+            self.assertEqual(parsed['tags'], list(album.tags))
+            self.assertEqual(parsed['pub_date'], album.pub_date)
+
+            # 老插件 calibre_metadata 也支持内置兜底（含 fields、on_ignored 与 include_cover manifest）
+            legacy_plugin = CalibreMetadataPlugin(option)
+            ignored_logs: list[str] = []
+            legacy_plugin.log = lambda msg, topic='': ignored_logs.append(f'{topic}:{msg}')
+            legacy_plugin.invoke(
+                dir_rule={'base_dir': tmpdir, 'rule': 'Bd/legacy_{Aid}/metadata.opf'},
+                album=album,
+                include_cover=False,
+                fields={'language': 'zh', 'not_a_dc_field': 'x'},
+            )
+            legacy_opf = os.path.join(tmpdir, 'legacy_422866', 'metadata.opf')
+            self.assertTrue(os.path.isfile(legacy_opf))
+            with open(legacy_opf, encoding='utf-8') as f:
+                legacy_xml = f.read()
+            self.assertIn('<dc:language>zh</dc:language>', legacy_xml)
+            self.assertIn('jmcomic:422866', legacy_xml)
+            self.assertTrue(any('not_a_dc_field' in entry for entry in ignored_logs))
+
+    def test_img2pdf_write_metadata_switch(self):
+        from jmcomic.jm_plugin import Img2pdfPlugin
+        captured: list[dict] = []
+        fake_img2pdf = types.SimpleNamespace(
+            convert=lambda paths, **kwargs: (captured.append(dict(kwargs)) or b'%PDF-1.4\n')
         )
+        album = _make_album(album_id='311009', multi=False)
+        photo = _make_photo(album=album, photo_id='311009', sort=1, name='单章')
+
+        with tempfile.TemporaryDirectory() as tmpdir, patch.dict(sys.modules, {'img2pdf': fake_img2pdf}):
+            img_base = os.path.join(tmpdir, 'images')
+            pdf_dir = os.path.join(tmpdir, 'pdfs')
+            option = JmOption.construct({'dir_rule': {'rule': 'Bd / Aid / Ptitle', 'base_dir': img_base}})
+            dl = _make_sync_downloader(option)
+            dl.begin_manifest(album)
+            _register_downloaded_images(dl, option, photo)
+
+            Img2pdfPlugin(option).invoke(album=album, downloader=dl, pdf_dir=pdf_dir, filename_rule='with_meta')
+            Img2pdfPlugin(option).invoke(
+                album=album, downloader=dl, pdf_dir=pdf_dir, filename_rule='no_meta', write_metadata=False
+            )
+
+        self.assertEqual(len(captured), 2)
+        self.assertEqual(captured[0]['title'], album.name)
+        self.assertEqual(captured[0]['author'], '作者A, 作者B')
+        self.assertEqual(captured[0]['keywords'], list(album.tags))
+        self.assertEqual(captured[1], {})
 
     def test_packer_util_uses_csafeloader_when_available(self):
         with tempfile.TemporaryDirectory() as tmpdir:
