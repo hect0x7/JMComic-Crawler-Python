@@ -557,7 +557,7 @@ class JmModuleConfig:
             'user_id': None,
             'jwt_token': None,
         },
-        'dir_rule': {'rule': 'Bd / Pname', 'base_dir': None, 'normalize_zh': None, 'replace': None},
+        'dir_rule': {'rule': 'Bd / [JM{Pid}] {Ptitle}', 'base_dir': None, 'normalize_zh': None, 'replace': None},
         'download': {
             'cache': True,
             'image': {'decode': True, 'suffix': None, 'allowed_suffix': None},

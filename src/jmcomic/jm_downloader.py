@@ -626,11 +626,13 @@ class JmDownloader(BaseDownloader):
     @catch_exception
     @record_download_duration('photo_started_at')
     def download_by_photo_detail(self, photo: JmPhotoDetail):
-        photo.save_path = self.option.decide_image_save_dir(photo)
+        # 先补全章节详情并走完 before_photo / skip 拦截，再计算并创建保存目录，
+        # 避免按 episode_list 短名或被跳过章节建出空文件夹，同时避免 photo.save_path 被 check_photo 清空。
         self.client.check_photo(photo)
         self.before_photo(photo)
         if photo.skip:
             return
+        photo.save_path = self.option.decide_image_save_dir(photo)
         self.execute_on_condition(
             iter_objs=photo,
             apply=self.download_by_image_detail,

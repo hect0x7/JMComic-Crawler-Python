@@ -139,12 +139,13 @@ dir_rule:
   # 比如，你写 Ptitle，就代表使用章节的标题 来命名这一层文件夹
   # 本子属性使用 Axxx、章节属性 使用 Pxxx，如果需要组合使用，比如 既要本子属性又要章节属性，那就用 python 的 f-string 语法组合
   # 常用示例:
-  #   rule: Bd / Ptitle                                   # 根目录 / 章节名称 / 图片
-  #   rule: Bd / Atitle / Ptitle                          # 根目录 / 本子标题 / 章节名称 / 图片
+  #   rule: Bd / [JM{Pid}] {Ptitle}                       # 根目录 / [JM章节id] 章节名称 / 图片（默认，防多章同名覆盖）
+  #   rule: Bd / Ptitle                                   # 根目录 / 章节名称 / 图片（仅建议单章本子）
+  #   rule: Bd / Atitle / Pindextitle                     # 根目录 / 本子标题 / 第X話 章节名称 / 图片
   #   rule: Bd / Aid / Pindex                             # 根目录 / 本子id / 章节序号 / 图片
-  #   rule: Bd / Aauthor / [JM{Aid}-第{Pindex}章]-{Pname}  # 根目录 / 本子作者 / 组合规则 ——— 例如：[JM350234-第2章]-董卓上
+  #   rule: Bd / Aauthor / [JM{Aid}-第{Pindex}章]-{Ptitle} # 根目录 / 本子作者 / 组合规则 ——— 例如：[JM350234-第2章]-董卓上
   # 详细教程见 → https://jmcomic.readthedocs.io/zh-cn/latest/tutorial/9_custom_download_dir_name/
-  rule: Bd / Ptitle
+  rule: Bd / [JM{Pid}] {Ptitle}
 
   # normalize_zh: 可选。控制是否对目录/文件名中的中文进行繁简体规范化。
   #   - None（默认）：不做任何转换，保持历史行为

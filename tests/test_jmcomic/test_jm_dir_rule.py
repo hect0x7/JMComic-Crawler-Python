@@ -1,13 +1,19 @@
+import asyncio
 import os
 import tempfile
 import unittest
 import zipfile
 
 from jmcomic import (
+    AsyncJmcomicClient,
     DeleteDuplicatedFilesPlugin,
     DirRule,
     JmAlbumDetail,
+    JmAsyncDownloader,
+    JmDetailClient,
+    JmDownloader,
     JmImageDetail,
+    JmImageResp,
     JmOption,
     JmPhotoDetail,
     ReplacePathStringPlugin,
@@ -254,6 +260,132 @@ class TestDirRuleAlbumRootDir(unittest.TestCase):
             plugin.invoke(limit=2, album=album, delete_original_file=True)
             self.assertFalse(os.path.exists(f1))
             self.assertFalse(os.path.exists(f2))
+
+    def test_download_by_photo_detail_creates_dir_after_check_photo(self):
+        """
+        source: https://github.com/hect0x7/JMComic-Crawler-Python/issues/611
+        覆盖同步/异步下载器：先 check_photo 和 before_photo/skip，再建目录并写回 photo.save_path。
+        """
+        from test_jmcomic import http_response
+
+        full_names = {'1481850': '汉化(标题)有修正', '1481853': '汉化(标题)无修正', '1481857': '汉化(标题)跳过章'}
+
+        def _make_album():
+            return JmAlbumDetail(
+                album_id='1481850', scramble_id='220980', name='最棒的她',
+                episode_list=[('1481850', '1', '有修正'), ('1481853', '2', '无修正'), ('1481857', '3', '跳过短名')],
+                page_count=3, pub_date='2026-01-01', update_date='2026-01-01',
+                likes='10', views='100', comment_count=0, works=[], actors=[], tags=[], authors=['作者A'], related_list=[],
+            )
+
+        def _make_photo(album, pid, fetch_album):
+            return JmPhotoDetail(
+                photo_id=str(pid), scramble_id='220980', name=full_names[str(pid)],
+                series_id='1481850', sort=1, tags='', page_arr=['00001.jpg'],
+                data_original_domain='cdn.example.com', from_album=album if fetch_album else None,
+            )
+
+        class StubSyncClient(JmDetailClient):
+            def __init__(self, album): self._album = album
+            def get_album_detail(self, album_id, allow_redirect=True): return self._album
+            def get_photo_detail(self, photo_id, fetch_album=True, fetch_scramble_id=True):
+                return _make_photo(self._album, photo_id, fetch_album)
+            def download_by_image_detail(self, image, img_save_path, decode_image=True):
+                open(img_save_path, 'wb').close()
+
+        class StubAsyncClient(AsyncJmcomicClient):
+            def __init__(self, album): self._album = album
+            async def setup(self): pass
+            async def close(self): pass
+            async def get_album_detail(self, album_id, allow_redirect=True): return self._album
+            async def get_photo_detail(self, photo_id, fetch_album=True, fetch_scramble_id=True):
+                return _make_photo(self._album, photo_id, fetch_album)
+            async def get_jm_image(self, img_url: str) -> JmImageResp:
+                return JmImageResp(http_response('fake-jpeg', img_url, status_code=200))
+
+        def _mutate_photo(photo):
+            if photo.photo_id == '1481853':
+                photo.name = f'{photo.name}-重命名'
+            elif photo.photo_id == '1481857':
+                photo.skip = True
+
+        def _assert_result(tmp, opt, album, dler):
+            album_dir = os.path.join(tmp, '1481850')
+            expected_dirs = sorted(['汉化(标题)有修正', '汉化(标题)无修正-重命名'])
+            self.assertEqual(sorted(os.listdir(album_dir)), expected_dirs)
+            for name in expected_dirs:
+                self.assertEqual(os.listdir(os.path.join(album_dir, name)), ['00001.jpg'])
+            for photo in dler.download_success_dict[album]:
+                expected = '' if photo.skip else fix_filepath(opt.decide_image_save_dir(photo, ensure_exists=False))
+                self.assertEqual(fix_filepath(photo.save_path), expected)
+
+        sync_album = _make_album()
+
+        class SyncDler(JmDownloader):
+            def create_client(self): return StubSyncClient(sync_album)
+            def before_photo(self, photo):
+                _mutate_photo(photo)
+                super().before_photo(photo)
+
+        with tempfile.TemporaryDirectory() as tmp:
+            opt = JmOption.default()
+            opt.dir_rule = DirRule('Bd_Aid_Pname', tmp)
+            with SyncDler(opt) as dler:
+                dler.download_album('1481850')
+            _assert_result(tmp, opt, sync_album, dler)
+
+        async_album = _make_album()
+
+        class AsyncDler(JmAsyncDownloader):
+            async def before_photo(self, photo):
+                _mutate_photo(photo)
+                await super().before_photo(photo)
+
+        async def _run_async():
+            with tempfile.TemporaryDirectory() as tmp:
+                opt = JmOption.default()
+                opt.dir_rule = DirRule('Bd_Aid_Pname', tmp)
+                opt.download.image.decode = False
+                opt.new_jm_async_client = lambda **_kw: StubAsyncClient(async_album)
+                async with AsyncDler(opt) as dler:
+                    await dler.download_album('1481850')
+                _assert_result(tmp, opt, async_album, dler)
+
+        asyncio.run(_run_async())
+
+    def test_dynamic_multi_segment_dir_rule_and_filename_guard(self):
+        from unittest.mock import patch
+        from jmcomic import JmModuleConfig, JmcomicException
+
+        album, photo = _make_album_and_photo(album_title='主本子', photo_title='第1话')
+
+        with tempfile.TemporaryDirectory() as tmp:
+            base = fix_filepath(tmp)
+
+            # 1) AFIELD_ADVICE 动态增层（含 replace、路径穿越段过滤与 Unicode 空白/尾部点清洗）+ PFIELD_ADVICE 空列表减层
+            with patch.dict(
+                JmModuleConfig.AFIELD_ADVICE,
+                {'custom_dir': lambda a: ['旧分组', '..', ' .. ', '.', None, '', '子目录/A. . \u3000']},
+            ), patch.dict(
+                JmModuleConfig.PFIELD_ADVICE,
+                {'sub_dir': lambda p: []},
+            ):
+                dr = DirRule('Bd / Acustom_dir / Psub_dir', tmp, replace={'旧分组': '新分组'})
+                expected_album = fix_filepath(os.path.join(base, '新分组', '子目录_A'))
+                self.assertEqual(dr.decide_album_root_dir(album), expected_album)
+                self.assertEqual(dr.decide_image_save_dir(album, photo), expected_album)
+
+            # 2) PFIELD_ADVICE tuple 动态增层，且 apply_rule_to_filename 拒绝多段序列、兼容 int 标量与尾部空白清洗
+            with patch.dict(JmModuleConfig.PFIELD_ADVICE, {'sub_dir': lambda p: ('分卷1', '第1话')}):
+                dr = DirRule('Bd / Aid / Psub_dir', tmp)
+                self.assertEqual(
+                    dr.decide_image_save_dir(album, photo),
+                    fix_filepath(os.path.join(base, '123456', '分卷1', '第1话')),
+                )
+                with self.assertRaises(JmcomicException):
+                    DirRule.apply_rule_to_filename(album, photo, 'Psub_dir')
+                self.assertEqual(DirRule.apply_rule_to_filename(album, photo, 'Pindex'), '1')
+                self.assertEqual(DirRule.apply_rule_to_filename(album, photo, '{Ptitle}. \u3000\xa0'), '第1话')
 
 
 if __name__ == '__main__':

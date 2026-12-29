@@ -111,15 +111,22 @@ class DirRule:
                 # noinspection PyUnboundLocalVariable
                 jm_log('dir_rule', f'路径规则"{rule}"的解析出错: {e}, album={album}, photo={photo}', e)
                 raise e
-            if parser != self.parse_bd_rule:
-                # 根据配置 normalize_zh 进行繁简体统一，再应用文本替换
-                conv_path = JmcomicText.to_zh(str(path), self.normalize_zh)
-                if self.replace:
-                    for old_str, new_str in self.replace.items():
-                        conv_path = conv_path.replace(old_str, new_str)
-                path = fix_windir_name(conv_path).strip()
-
-            path_ls.append(path)
+            if parser == self.parse_bd_rule:
+                path_ls.append(path)
+            else:
+                # 允许 AFIELD_ADVICE / PFIELD_ADVICE 或自定义属性返回 list/tuple 实现动态增层或空序列减层
+                segments = path if isinstance(path, (list, tuple)) else [path]
+                for seg in segments:
+                    if seg is None:
+                        continue
+                    # 根据配置 normalize_zh 进行繁简体统一，再应用文本替换
+                    conv_path = JmcomicText.to_zh(str(seg), self.normalize_zh)
+                    if self.replace:
+                        for old_str, new_str in self.replace.items():
+                            conv_path = conv_path.replace(old_str, new_str)
+                    cleaned = JmcomicText.clean_path_segment(conv_path)
+                    if cleaned:
+                        path_ls.append(cleaned)
 
         return fix_filepath('/'.join(path_ls))
 
@@ -160,7 +167,7 @@ class DirRule:
     @classmethod
     def parse_detail_rule(cls, album, photo, rule: str):
         detail = album if rule.startswith('A') else photo
-        return str(DetailEntity.get_dirname(detail, rule[1:]))
+        return DetailEntity.get_dirname(detail, rule[1:])
 
     # noinspection PyMethodMayBeStatic
     def split_rule_dsl(self, rule_dsl: str) -> List[str]:
@@ -195,7 +202,10 @@ class DirRule:
         if album is None:
             album = photo.from_album
         # noinspection PyArgumentList
-        return fix_windir_name(cls.get_rule_parser(rule)(album, photo, rule)).strip()
+        filename = cls.get_rule_parser(rule)(album, photo, rule)
+        if isinstance(filename, (list, tuple)):
+            ExceptionTool.raises(f'文件名规则"{rule}"不支持返回多段路径序列: {filename!r}')
+        return JmcomicText.clean_path_segment(str(filename))
 
 
 class JmOption:

@@ -100,8 +100,8 @@ D:/comics/社团学姐/212214-第3话/00001.webp
 |:---|:---|:---|:---|
 | `Aid` | str | 本子 ID | `"248965"` |
 | `Aalbum_id` | str | 同 `Aid` | `"248965"` |
-| `Aname` | str | 本子名称（原始完整标题） | `"喂我吃吧 老師! [欶瀾漢化組]..."` |
-| `Atitle` | str | 同 `Aname` | 同上 |
+| `Atitle` | str | 本子标题（原始完整标题） | `"喂我吃吧 老師! [欶瀾漢化組]..."` |
+| `Aname` | str | 同 `Atitle`（历史兼容别名） | 同上 |
 | `Aoname` | str | 提取出的原始名称（去除作者/汉化组等标签） | `"喂我吃吧 老師!"` |
 | `Aauthor` | str | 第一作者 | `"BLVEFO9"` |
 | `Aauthoroname` | str | `【作者】原始名称` | `"【BLVEFO9】喂我吃吧 老師!"` |
@@ -120,8 +120,8 @@ D:/comics/社团学姐/212214-第3话/00001.webp
 |:---|:---|:---|:---|
 | `Pid` | str | 章节 ID | `"212214"` |
 | `Pphoto_id` | str | 同 `Pid` | `"212214"` |
-| `Pname` | str | 章节名称 | `"94 突然打來"` |
-| `Ptitle` | str | 同 `Pname` | 同上 |
+| `Ptitle` | str | 章节标题 | `"94 突然打來"` |
+| `Pname` | str | 同 `Ptitle`（历史兼容别名） | 同上 |
 | `Poname` | str | 章节的原始名称（去除标签） | `"94 突然打來"` |
 | `Pauthor` | str | 章节作者（优先取本子作者） | `"BLVEFO9"` |
 | `Pauthoroname` | str | `【作者】章节原始名称` | `"【BLVEFO9】94 突然打來"` |
@@ -159,12 +159,29 @@ dir_rule:
 
 ## 4. 实战示例集
 
-### 最基础：仅用章节名
+> [!WARNING]
+> **多章节本子防同名覆盖提醒**：部分韩漫连载、日漫期刊或短篇合集在源站存在多个章节标题（`Pname` / `Ptitle`）完全相同的情况。如果目录规则仅按章节名分目录（如 `Bd / Pname`、`Bd / Aid / Pname`、`Bd / Atitle / Pname`），多章会落入同一文件夹，开启默认缓存后后续章节的图片会被跳过并导致章节内容缺失。
+>
+> 下载多章节本子时，建议在章节目录中包含唯一标识（`Pid` 或 `Pindex`），例如全局默认规则 `Bd / [JM{Pid}] {Ptitle}`，或 `Bd / Atitle / Pindextitle`、`Bd / Aid / {Pindex}_{Ptitle}`。
+
+### 默认规则：章节车号 + 章节名
 
 ```yaml
 dir_rule:
   base_dir: D:/comics/
-  rule: Bd / Pname
+  rule: Bd / [JM{Pid}] {Ptitle}
+```
+
+结果：`D:/comics/[JM212214] 94 突然打來/00001.webp`
+
+---
+
+### 最基础：仅用章节名（仅建议单章本子）
+
+```yaml
+dir_rule:
+  base_dir: D:/comics/
+  rule: Bd / Ptitle
 ```
 
 结果：`D:/comics/94 突然打來/00001.webp`
@@ -176,10 +193,10 @@ dir_rule:
 ```yaml
 dir_rule:
   base_dir: D:/comics/
-  rule: Bd / Atitle / Pname
+  rule: Bd / Atitle / Pindextitle
 ```
 
-结果：`D:/comics/社团学姐/94 突然打來/00001.webp`
+结果：`D:/comics/社团学姐/第3話 94 突然打來/00001.webp`
 
 ---
 

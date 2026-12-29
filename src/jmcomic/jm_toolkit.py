@@ -472,6 +472,22 @@ class JmcomicText:
             return s
 
     @classmethod
+    def clean_path_segment(cls, text: str) -> str:
+        """
+        清洗单个目录段或文件名。
+
+        先替换 Windows 禁止字符，再循环剥离首尾空白字符（含全角空格等 Unicode 空白）
+        以及末尾交替出现的点号与空白，避免路径穿越段（`.`、`..`）和尾部点残留。
+
+        :param text: 原始目录段或文件名文本
+        :return: 清洗后的安全名称；全为点号或空白时返回空字符串
+        """
+        cleaned = fix_windir_name(text).strip()
+        while cleaned.endswith('.'):
+            cleaned = cleaned.rstrip('.').strip()
+        return cleaned
+
+    @classmethod
     def try_mkdir(cls, save_dir: str):
         try:
             mkdir_if_not_exists(save_dir)

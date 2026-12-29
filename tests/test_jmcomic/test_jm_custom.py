@@ -7,7 +7,7 @@ from test_jmcomic import *
 class Test_Custom(JmTestConfigurable):
 
     def test_fstring_entity_prefix_and_default_name(self):
-        """自定义实体类保留 A/P 前缀，默认规则沿用 name 定制。"""
+        """自定义实体类保留 A/P 前缀，且 title 与 name 在读写及 ADVICE 定制上双向互通。"""
         from unittest.mock import patch
 
         class CustomAlbum(JmAlbumDetail):
@@ -18,15 +18,30 @@ class Test_Custom(JmTestConfigurable):
 
         album = CustomAlbum('1', '0', '0', [], *['0'] * 10)
         photo = CustomPhoto('2', *['0'] * 7)
+        photo.title = 'updated-title'
+        self.assertEqual(photo.name, 'updated-title')
         self.assertEqual(album.name, album.get_properties_dict()['Aname'])
         self.assertEqual(photo.name, photo.get_properties_dict()['Pname'])
         self.assertEqual(photo.title, photo.get_properties_dict()['Ptitle'])
+
         rule = JmOption.default().dir_rule.rule_dsl
+        self.assertEqual(rule, 'Bd / [JM{Pid}] {Ptitle}')
         with patch.dict(JmModuleConfig.PFIELD_ADVICE, {'name': lambda p: 'custom-name'}):
-            expected = fix_filepath(os.path.join(os.path.abspath('.'), 'custom-name'))
-            actual = DirRule(rule, '.').decide_image_save_dir(album, photo)
-            self.assertEqual(expected, actual)
-            self.assertEqual('custom-name', os.path.basename(actual.rstrip('/\\')))
+            expected = fix_filepath(os.path.join(os.path.abspath('.'), '[JM2] custom-name'))
+            self.assertEqual(expected, DirRule(rule, '.').decide_image_save_dir(album, photo))
+            self.assertEqual(
+                fix_filepath(os.path.join(os.path.abspath('.'), 'custom-name')),
+                DirRule('Bd / Ptitle', '.').decide_image_save_dir(album, photo),
+            )
+        with patch.dict(JmModuleConfig.PFIELD_ADVICE, {'title': lambda p: 'custom-title'}):
+            self.assertEqual(
+                fix_filepath(os.path.join(os.path.abspath('.'), 'custom-title')),
+                DirRule('Bd / Pname', '.').decide_image_save_dir(album, photo),
+            )
+            self.assertEqual(
+                fix_filepath(os.path.join(os.path.abspath('.'), '[JM2] custom-title')),
+                DirRule('Bd / [JM{Pid}] {Pname}', '.').decide_image_save_dir(album, photo),
+            )
 
     def test_custom_entity(self):
         """

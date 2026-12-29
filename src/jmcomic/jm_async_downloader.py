@@ -182,18 +182,18 @@ class JmAsyncDownloader(BaseDownloader):
         对齐 sync JmDownloader.download_by_photo_detail 的回调链路。
         """
         self.raise_if_cancelled()
-        photo.save_path = self.option.decide_image_save_dir(photo)
         # _photo_semaphore 包裹整段 photo 下载（check_photo + 全部图片），
         # 真正限制「同时下载的章节数」（对齐 sync：每个 photo 占用 photo 线程池一个槽位）。
         # 章节内图片再由共享的 _image_semaphore 二级限流。
         async with self._photo_semaphore:
             # 排队期间可能被取消；执行 I/O 前必须再次检查。
             self.raise_if_cancelled()
+            # 先补全章节详情并走完 before_photo / skip 拦截，再计算并创建保存目录
             await self.client.check_photo(photo)
-
             await self.before_photo(photo)
             if photo.skip:
                 return
+            photo.save_path = self.option.decide_image_save_dir(photo)
 
             images = self.do_filter(photo)
             image_list = list(images) if images is not None else []

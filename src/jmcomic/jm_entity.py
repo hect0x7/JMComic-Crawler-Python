@@ -66,6 +66,11 @@ class IndexedEntity(Sequence):
 
 
 class DetailEntity(JmBaseEntity, IndexedEntity):
+    # title 为对外统一规范名，name 为底层实例字段与历史兼容别名，两者在读写和 ADVICE 查表时双向互通
+    _FIELD_ALIAS = {
+        'title': 'name',
+        'name': 'title',
+    }
 
     @property
     def id(self) -> str:
@@ -74,6 +79,10 @@ class DetailEntity(JmBaseEntity, IndexedEntity):
     @property
     def title(self) -> str:
         return getattr(self, 'name')
+
+    @title.setter
+    def title(self, value: str):
+        self.name = value
 
     @property
     def author(self):
@@ -164,10 +173,13 @@ class DetailEntity(JmBaseEntity, IndexedEntity):
         :returns: 文件夹名
         """
 
-        advice_func = (JmModuleConfig.AFIELD_ADVICE
+        advice_dict = (JmModuleConfig.AFIELD_ADVICE
                        if isinstance(detail, JmAlbumDetail)
-                       else JmModuleConfig.PFIELD_ADVICE
-                       ).get(ref, None)
+                       else JmModuleConfig.PFIELD_ADVICE)
+        field_alias = type(detail)._FIELD_ALIAS
+        advice_func = advice_dict.get(ref, None)
+        if advice_func is None and ref in field_alias:
+            advice_func = advice_dict.get(field_alias[ref], None)
 
         if advice_func is not None:
             return advice_func(detail)
@@ -201,8 +213,12 @@ class DetailEntity(JmBaseEntity, IndexedEntity):
         # advice
         advice_dict = JmModuleConfig.AFIELD_ADVICE if self.is_album() else JmModuleConfig.PFIELD_ADVICE
         for name, func in advice_dict.items():
-            k = prefix + name
-            result[k] = func(self)
+            value = func(self)
+            result[prefix + name] = value
+            # title 与 name 为等价别名：仅配置其一时同步写入另一别名，保证双边互通
+            alias = self._FIELD_ALIAS.get(name)
+            if alias is not None and alias not in advice_dict:
+                result[prefix + alias] = value
 
         return result
 
