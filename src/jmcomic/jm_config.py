@@ -447,8 +447,7 @@ class JmModuleConfig:
 
         返回 (done, next_url)：done 为 True 时表示已确定最终可用网址。
         """
-        raw_location = resp.headers.get('Location') or resp.headers.get('location')
-        location = raw_location.strip() if isinstance(raw_location, str) else None
+        location = (resp.headers.get('Location') or '').strip()
         if resp.status_code in (301, 307, 308) and location:
             return False, urljoin(current_url, location)
         if resp.status_code in (302, 303) and location:
