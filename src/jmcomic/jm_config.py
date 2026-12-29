@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import logging
+from urllib.parse import urljoin, urlsplit
 
 from .common import time_stamp, field_cache, ProxyBuilder, str_to_list
 from .jm_task_context import JM_TASK_CONTEXT, JTC
@@ -175,7 +176,7 @@ class JmMagicConstants:
     APP_TOKEN_SECRET_2 = '18comicAPPContent'
     APP_DATA_SECRET = '185Hcomic3PAPP7R'
     API_DOMAIN_SERVER_SECRET = 'diosfjckwpqpdfjkvnqQjsik'
-    APP_VERSION = '2.1.15'
+    APP_VERSION = '2.1.17'
 
 
 # 模块级别共用配置
@@ -222,21 +223,23 @@ class JmModuleConfig:
     DOMAIN_IMAGE_LIST = shuffled('''
     cdn-msp.jmdanjonproxy.vip
     cdn-msp2.jmdanjonproxy.vip
+    cdn-msp3.jmdanjonproxy.vip
     cdn-msp.jmdanjonproxy.xyz
     cdn-msp12.jmdanjonproxy.xyz
     cdn-msp.jmapiproxy3.cc
     cdn-msp2.jmapiproxy3.cc
+    cdn-msp3.jmapiproxy3.cc
     cdn-msp.jmapiproxy1.cc
+    cdn-msp2.jmapiproxy1.cc
     cdn-msp.jmapiproxy2.cc
     ''')
 
     # 移动端API域名
     DOMAIN_API_LIST = shuffled('''
-    www.cdnutc.club
+    www.cdnbtd.net
     www.cdnutc.cc
     www.cdngwc.net
     www.cdngwc.club
-    www.cdnutc.me
     ''')
 
     DOMAIN_API_UPDATED_LIST = None
@@ -419,6 +422,43 @@ class JmModuleConfig:
         from .jm_toolkit import JmcomicText
         return JmcomicText.parse_to_jm_domain(cls.get_html_url(postman))
 
+    @staticmethod
+    def _is_redirect_target_url(start_url: str, current_url: str) -> bool:
+        """
+        判断当前 URL 是否已离开永久网域短链并落地到目标站点。
+        """
+        if current_url == start_url:
+            return False
+        start = urlsplit(start_url)
+        curr = urlsplit(current_url)
+        if curr.scheme not in ('http', 'https') or not curr.netloc:
+            return False
+        if curr.netloc.lower() == start.netloc.lower():
+            return False
+        start_path = start.path.rstrip('/')
+        if not start_path:
+            return True
+        return curr.path.rstrip('/') != start_path
+
+    @classmethod
+    def _step_html_redirect(cls, start_url: str, current_url: str, resp) -> tuple[bool, str]:
+        """
+        处理禁漫永久网域重定向链的单步响应。
+
+        返回 (done, next_url)：done 为 True 时表示已确定最终可用网址。
+        """
+        location = (resp.headers.get('Location') or '').strip()
+        if resp.status_code in (301, 307, 308) and location:
+            return False, urljoin(current_url, location)
+        if resp.status_code in (302, 303) and location:
+            next_url = urljoin(current_url, location)
+            return cls._is_redirect_target_url(start_url, next_url), next_url
+        if resp.status_code in (200, 403) and cls._is_redirect_target_url(start_url, current_url):
+            return True, current_url
+
+        from .jm_toolkit import ExceptionTool
+        ExceptionTool.raises_resp(f'请求失败，访问禁漫永久网域获取可用网址，HTTP状态码为: {resp.status_code}', resp)
+
     @classmethod
     def get_html_url(cls, postman=None):
         """
@@ -427,20 +467,18 @@ class JmModuleConfig:
         """
         postman = postman or cls.new_postman(session=True)
 
-        url = cls.JM_REDIRECT_URL
-        while True:
+        start_url = cls.JM_REDIRECT_URL
+        url = start_url
+        resp = None
+        for _ in range(10):
             resp = postman.get(url, allow_redirects=False)
-            if resp.status_code == 301:
-                url = resp.headers['Location']
-                continue
-            if resp.status_code == 302:
-                url = resp.headers['Location']
-                break
-            from .jm_toolkit import ExceptionTool
-            ExceptionTool.raises_resp(f'请求失败，访问禁漫永久网域获取可用网址，HTTP状态码为: {resp.status_code}', resp)
+            done, url = cls._step_html_redirect(start_url, url, resp)
+            if done:
+                cls.jm_log('module.html_url', f'获取禁漫网页URL: [{start_url}] → [{url}]')
+                return url
 
-        cls.jm_log('module.html_url', f'获取禁漫网页URL: [{cls.JM_REDIRECT_URL}] → [{url}]')
-        return url
+        from .jm_toolkit import ExceptionTool
+        ExceptionTool.raises_resp(f'请求失败，访问禁漫永久网域重定向次数过多: {url}', resp)
 
     @classmethod
     def get_html_domain_all(cls, postman=None):

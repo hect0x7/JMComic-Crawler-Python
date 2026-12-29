@@ -387,6 +387,74 @@ class TestDirRuleAlbumRootDir(unittest.TestCase):
                 self.assertEqual(DirRule.apply_rule_to_filename(album, photo, 'Pindex'), '1')
                 self.assertEqual(DirRule.apply_rule_to_filename(album, photo, '{Ptitle}. \u3000\xa0'), '第1话')
 
+    def test_duplicate_sort_episode_distinct_and_sequential_pindex(self):
+        """
+        source: https://github.com/hect0x7/JMComic-Crawler-Python/issues/611
+
+        对齐真实本子 JM1307338（两篇不同章节同为 sort=12）及 HTML 双套 DOM 重复 photo_id 场景：
+        1. distinct_episode 按 photo_id 去重并归一化为连续 '1'..'N'，不误删同 sort 章节；
+        2. check_photo 后 photo.sort 保留服务端原始值，photo.album_index / photo.index / Pindex 保持连续唯一；
+        3. 未关联 from_album 时回退 sort（含单章 sort=2 -> 1）。
+        """
+        raw_episodes = [
+            ('1296215', '11', '第11篇'),
+            ('1422712', '12', '无修正A'),
+            ('1421722', '12', '无修正B'),
+            ('1422712', '12', '无修正A'),  # 模拟 HTML 重复渲染同 photo_id
+            ('1415764', '13', '无修正C'),
+        ]
+        album = JmAlbumDetail(
+            album_id='1307338', scramble_id='220980', name='COMIC 失乐天',
+            episode_list=raw_episodes, page_count=4, pub_date='2026-03-01', update_date='2026-03-01',
+            likes='1', views='1', comment_count=0, works=[], actors=[], tags=[], authors=['作者A'], related_list=[],
+        )
+        self.assertEqual(
+            album.episode_list,
+            [
+                ('1296215', '1', '第11篇'),
+                ('1422712', '2', '无修正A'),
+                ('1421722', '3', '无修正B'),
+                ('1415764', '4', '无修正C'),
+            ],
+        )
+        # 未触发 check_photo 刷新前，Psort 也应保留服务端原始 sort，Pindex 为连续顺序号
+        self.assertEqual([photo.sort for photo in album], [11, 12, 12, 13])
+        self.assertEqual([photo.index for photo in album], [1, 2, 3, 4])
+
+        # 模拟 check_photo 用服务端原始 sort=12 覆写两章，验证 Pindex 仍唯一连续且 Psort 保留原值
+        class StubClient(JmDetailClient):
+            def get_photo_detail(self, photo_id, fetch_album=True, fetch_scramble_id=True):
+                sort_map = {'1296215': 11, '1422712': 12, '1421722': 12, '1415764': 13}
+                return JmPhotoDetail(
+                    photo_id=str(photo_id), scramble_id='220980', name=f'标题-{photo_id}',
+                    series_id='1307338', sort=sort_map[str(photo_id)], tags='',
+                    page_arr=['00001.jpg'], data_original_domain='cdn.example.com',
+                    from_album=album if fetch_album else None,
+                )
+
+        client = StubClient()
+        with tempfile.TemporaryDirectory() as tmp:
+            dr = DirRule('Bd / Aauthor / Atitle / Pindex', tmp)
+            dirs = []
+            for expected_idx, photo in enumerate(album, 1):
+                client.check_photo(photo)
+                self.assertEqual(photo.album_index, expected_idx)
+                self.assertEqual(photo.index, expected_idx)
+                self.assertEqual(photo.get_properties_dict()['Pindex'], expected_idx)
+                dirs.append(os.path.basename(os.path.normpath(dr.decide_image_save_dir(album, photo))))
+
+            self.assertEqual(album[1].sort, 12)
+            self.assertEqual(album[2].sort, 12)
+            self.assertEqual(dirs, ['1', '2', '3', '4'])
+
+        # 无 from_album 时回退 sort（含单章 sort=2 -> 1）
+        detached_multi = JmPhotoDetail('1421722', '无修正B', '1307338', sort=12, from_album=None)
+        self.assertEqual(detached_multi.album_index, 12)
+        self.assertEqual(detached_multi.index, 12)
+        detached_single = JmPhotoDetail('438516', '单章', '0', sort=2, from_album=None)
+        self.assertEqual(detached_single.album_index, 1)
+        self.assertEqual(detached_single.index, 1)
+
 
 if __name__ == '__main__':
     unittest.main()

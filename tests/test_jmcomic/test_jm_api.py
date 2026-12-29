@@ -144,3 +144,25 @@ class Test_Api(JmTestConfigurable):
             for p in photos:
                 self.assertEqual(fix_filepath(p.save_path), fix_filepath(option.decide_image_save_dir(p, ensure_exists=False)))
 
+    def test_duplicate_sort_album_preserves_all_episodes_issue_611(self):
+        """
+        source: https://github.com/hect0x7/JMComic-Crawler-Python/issues/611
+
+        真实本子 1307338 存在不同章节共用 sort=12（1422712、1421722），
+        验证双端解析不丢章，且 check_photo 后 Pindex 唯一连续、不撞目录。
+        """
+        album = self.client.get_album_detail('1307338')
+        ids = [str(ep[0]) for ep in album.episode_list]
+        self.assertIn('1422712', ids)
+        self.assertIn('1421722', ids)
+        self.assertEqual([ep[1] for ep in album.episode_list], [str(i) for i in range(1, len(album) + 1)])
+
+        idx_a = ids.index('1422712')
+        idx_b = ids.index('1421722')
+        photo_a, photo_b = album[idx_a], album[idx_b]
+        self.client.check_photo(photo_a)
+        self.client.check_photo(photo_b)
+        self.assertEqual(photo_a.index, idx_a + 1)
+        self.assertEqual(photo_b.index, idx_b + 1)
+        self.assertNotEqual(photo_a.album_index, photo_b.album_index)
+

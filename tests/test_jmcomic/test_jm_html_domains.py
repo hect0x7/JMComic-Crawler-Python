@@ -4,7 +4,7 @@ import unittest
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, Mock, patch
 
-from jmcomic import AsyncJmHtmlClient, JmModuleConfig, JmOption, JmcomicText
+from jmcomic import AsyncJmHtmlClient, JmModuleConfig, JmOption, JmcomicText, ResponseUnexpectedException
 
 
 class TestHtmlDomains(unittest.TestCase):
@@ -73,3 +73,61 @@ class TestHtmlDomains(unittest.TestCase):
                     self.assertEqual(1, client.get_html_domain.await_count)
                     self.assertEqual(['fresh.example'], client.get_domain_list())
         asyncio.run(run())
+
+    def test_get_html_url_handles_all_301_chain_and_errors(self):
+        def make_resp(status_code: int, url: str, location: str | None = None):
+            headers = {'Location': location} if location is not None else {}
+            return SimpleNamespace(status_code=status_code, headers=headers, url=url, text='')
+
+        chain = [
+            make_resp(301, 'https://jm365.work/3YeBdF', 'https://jm-88.cc/3YeBdF'),
+            make_resp(301, 'https://jm-88.cc/3YeBdF', 'https://comic18j-momo.com'),
+            make_resp(301, 'https://comic18j-momo.com', 'https://18comic.vip/'),
+            make_resp(403, 'https://18comic.vip/'),
+        ]
+        postman = SimpleNamespace(get=Mock(side_effect=chain))
+        with patch.object(JmModuleConfig, 'JM_REDIRECT_URL', 'https://jm365.work/3YeBdF'):
+            self.assertEqual('https://18comic.vip/', JmModuleConfig.get_html_url(postman))
+
+        async def run_async_chain():
+            client = AsyncJmHtmlClient(JmOption.default())
+            client._ensure_session = AsyncMock()
+            client._session = SimpleNamespace(get=AsyncMock(side_effect=list(chain)))
+            with patch.object(JmModuleConfig, 'JM_REDIRECT_URL', 'https://jm365.work/3YeBdF'):
+                return await client.get_html_url()
+
+        self.assertEqual('https://18comic.vip/', asyncio.run(run_async_chain()))
+
+        # 未离开短链路径时遇到 403 仍必须报错
+        shortlink_403 = SimpleNamespace(get=Mock(side_effect=[
+            make_resp(301, 'https://jm365.work/3YeBdF', 'https://jm-88.cc/3YeBdF'),
+            make_resp(403, 'https://jm-88.cc/3YeBdF'),
+        ]))
+        with patch.object(JmModuleConfig, 'JM_REDIRECT_URL', 'https://jm365.work/3YeBdF'):
+            with self.assertRaises(ResponseUnexpectedException):
+                JmModuleConfig.get_html_url(shortlink_403)
+
+        # 经典 302 指向目标站立即停止；短链间 302 应继续追踪
+        classic_302 = SimpleNamespace(get=Mock(side_effect=[
+            make_resp(302, 'https://jm365.work/3YeBdF', 'https://jm-88.cc/3YeBdF'),
+            make_resp(302, 'https://jm-88.cc/3YeBdF', 'https://jm-comic2.cc'),
+        ]))
+        with patch.object(JmModuleConfig, 'JM_REDIRECT_URL', 'https://jm365.work/3YeBdF'):
+            self.assertEqual('https://jm-comic2.cc', JmModuleConfig.get_html_url(classic_302))
+
+        # 跳回短链同域其他路径不应误判为可用目标站
+        same_domain = SimpleNamespace(get=Mock(side_effect=[
+            make_resp(301, 'https://jm365.work/3YeBdF', 'https://jm365.work/error'),
+            make_resp(200, 'https://jm365.work/error'),
+        ]))
+        with patch.object(JmModuleConfig, 'JM_REDIRECT_URL', 'https://jm365.work/3YeBdF'):
+            with self.assertRaises(ResponseUnexpectedException):
+                JmModuleConfig.get_html_url(same_domain)
+
+        # 超过最大重定向次数应报错，防止死循环
+        loop_postman = SimpleNamespace(get=Mock(
+            return_value=make_resp(301, 'https://jm365.work/3YeBdF', 'https://jm365.work/3YeBdF')
+        ))
+        with patch.object(JmModuleConfig, 'JM_REDIRECT_URL', 'https://jm365.work/3YeBdF'):
+            with self.assertRaises(ResponseUnexpectedException):
+                JmModuleConfig.get_html_url(loop_postman)

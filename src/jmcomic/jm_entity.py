@@ -346,7 +346,6 @@ class JmPhotoDetail(DetailEntity, Downloadable):
 
         self._author: Optional[str] = author
         self.from_album: JmAlbumDetail = from_album  # type: ignore
-        self.index = self.album_index
 
         # 下面的属性和图片url有关
         if isinstance(page_arr, str):
@@ -396,10 +395,26 @@ class JmPhotoDetail(DetailEntity, Downloadable):
         return self.photo_id if self.is_single_album else str(self._series_id)
 
     @property
+    def index(self) -> int:
+        """
+        返回这个章节在本子中的连续序号（从 1 开始），等价于 album_index。
+        """
+        return self.album_index
+
+    @property
     def album_index(self) -> int:
         """
-        返回这个章节在本子中的序号，从1开始
+        返回这个章节在本子中的序号，从1开始。
+
+        优先按所属本子去重排序后的章节列表（from_album.episode_list）中的 1-based 位置计算，
+        避免服务端多个章节共用相同 sort 值时序号冲突；
+        未关联 from_album 或列表中未命中时回退至服务端 sort 字段。
         """
+        if self.from_album is not None:
+            pid = str(self.photo_id)
+            for idx, ep in enumerate(self.from_album.episode_list, 1):
+                if str(ep[0]) == pid:
+                    return idx
 
         # 如果是单章本子，JM给的sort为2。
         # 这里返回1比较符合语义定义
@@ -531,8 +546,9 @@ class JmAlbumDetail(DetailEntity, Downloadable):
         if len(episode_list) == 0:
             # photo_id, photo_index, photo_title, photo_pub_date
             episode_list = [(album_id, "1", name)]
+            self._episode_sorts: dict[str, str] = {str(album_id): "1"}
         else:
-            episode_list = self.distinct_episode(episode_list)
+            episode_list, self._episode_sorts = self._distinct_episode_with_sorts(episode_list)
 
         self.episode_list = episode_list
         if isinstance(related_list, list) and related_list and isinstance(related_list[0], str):
@@ -558,19 +574,42 @@ class JmAlbumDetail(DetailEntity, Downloadable):
         return self.album_id
 
     @staticmethod
+    def _distinct_episode_with_sorts(episode_list: list) -> tuple[list, dict[str, str]]:
+        """
+        按章节排序值稳定排序、按 photo_id 去重，返回归一化后的章节列表与 {photo_id: 原始 sort} 映射。
+        """
+        if not episode_list:
+            return [], {}
+
+        sorted_episodes = sorted(episode_list, key=lambda e: int(e[1]))
+        ret = []
+        raw_sorts: dict[str, str] = {}
+        seen_photo_ids = set()
+
+        for ep in sorted_episodes:
+            pid = str(ep[0])
+            if pid in seen_photo_ids:
+                continue
+            seen_photo_ids.add(pid)
+            raw_sorts[pid] = str(ep[1])
+            ret.append((ep[0], str(len(ret) + 1), *ep[2:]))
+
+        return ret, raw_sorts
+
+    @staticmethod
     def distinct_episode(episode_list: list):
         """
-        去重章节
-        photo_id, photo_index, photo_title, photo_pub_date
+        按章节排序值稳定排序、按 photo_id 去重，并将章节列表序号归一化为连续的 '1'..'N'。
+
+        说明：
+        1. 网页端本子页可能重复渲染 PC/移动两套相同章节按钮（同 photo_id），需按 photo_id 去重；
+        2. 服务端部分多章节本子存在不同章节共用相同 sort 值的情况（如序章+第1话、正话+公告、合集后补章节），
+           按 photo_id 去重可避免误删章节，归一化后的连续序号与网页本子页展示一致。
+
+        :param episode_list: 原始章节元组列表，元素形如 (photo_id, sort, photo_title[, ...])
+        :return: 去重并归一化连续序号后的章节元组列表
         """
-        episode_list.sort(key=lambda e: int(e[1]))  # 按照photo_index排序
-        ret = [episode_list[0]]
-
-        for i in range(1, len(episode_list)):
-            if ret[-1][1] != episode_list[i][1]:
-                ret.append(episode_list[i])
-
-        return ret
+        return JmAlbumDetail._distinct_episode_with_sorts(episode_list)[0]
 
     def create_photo_detail(self, index) -> JmPhotoDetail:
         # 校验参数
@@ -580,14 +619,15 @@ class JmAlbumDetail(DetailEntity, Downloadable):
             raise IndexError(f'photo index out of range for album-{self.album_id}: {index} >= {length}')
 
         # ('212214', '81', '94 突然打來', '2020-08-29')
-        pid, pindex, pname = self.episode_list[index]
+        pid, pindex, pname = self.episode_list[index][:3]
+        raw_sort = self.__dict__.get('_episode_sorts', {}).get(str(pid), pindex)
 
         photo = JmModuleConfig.photo_class()(
             photo_id=pid,
             scramble_id=self.scramble_id,
             name=pname,
             series_id=self.album_id,
-            sort=pindex,
+            sort=raw_sort,
             from_album=self,
         )
 
