@@ -107,12 +107,22 @@ class TestHtmlDomains(unittest.TestCase):
             with self.assertRaises(ResponseUnexpectedException):
                 JmModuleConfig.get_html_url(shortlink_403)
 
-        # 经典 302 立即停止
+        # 经典 302 指向目标站立即停止；短链间 302 应继续追踪
         classic_302 = SimpleNamespace(get=Mock(side_effect=[
-            make_resp(302, 'https://jm365.work/3YeBdF', 'https://jm-comic2.cc'),
+            make_resp(302, 'https://jm365.work/3YeBdF', 'https://jm-88.cc/3YeBdF'),
+            make_resp(302, 'https://jm-88.cc/3YeBdF', 'https://jm-comic2.cc'),
         ]))
         with patch.object(JmModuleConfig, 'JM_REDIRECT_URL', 'https://jm365.work/3YeBdF'):
             self.assertEqual('https://jm-comic2.cc', JmModuleConfig.get_html_url(classic_302))
+
+        # 跳回短链同域其他路径不应误判为可用目标站
+        same_domain = SimpleNamespace(get=Mock(side_effect=[
+            make_resp(301, 'https://jm365.work/3YeBdF', 'https://jm365.work/error'),
+            make_resp(200, 'https://jm365.work/error'),
+        ]))
+        with patch.object(JmModuleConfig, 'JM_REDIRECT_URL', 'https://jm365.work/3YeBdF'):
+            with self.assertRaises(ResponseUnexpectedException):
+                JmModuleConfig.get_html_url(same_domain)
 
         # 超过最大重定向次数应报错，防止死循环
         loop_postman = SimpleNamespace(get=Mock(

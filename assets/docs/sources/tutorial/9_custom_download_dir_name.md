@@ -162,7 +162,7 @@ dir_rule:
 > [!WARNING]
 > **多章节本子防同名覆盖提醒**：部分韩漫连载、日漫期刊或短篇合集在源站存在多个章节标题（`Pname` / `Ptitle`）完全相同的情况。如果目录规则仅按章节名分目录（如 `Bd / Pname`、`Bd / Aid / Pname`、`Bd / Atitle / Pname`），多章会落入同一文件夹，开启默认缓存后后续章节的图片会被跳过并导致章节内容缺失。
 >
-> 下载多章节本子时，建议在章节目录中包含唯一标识（`Pid` 或 `Pindex`），例如全局默认规则 `Bd / [JM{Pid}] {Ptitle}`，或 `Bd / Atitle / Pindextitle`、`Bd / Aid / {Pindex}_{Ptitle}`。若长期在本地目录增量追更，优先使用 `Pid`，避免源站中途插章导致 `Pindex` 序号顺移。
+> 下载多章节本子时，建议在章节目录中包含唯一标识（`Pid` 或 `Pindex`），例如全局默认规则 `Bd / [JM{Pid}] {Ptitle}`，或 `Bd / Atitle / Pindextitle`、`Bd / Aid / {Pindex}_{Ptitle}`。若长期在本地目录增量追更，优先使用 `Pid`，避免源站中途插章导致 `Pindex` 序号顺移；旧版若曾用纯 `Pindex` 规则下载过源站 `sort` 跳号或重复的本子，升级后复用原目录且开启缓存时可能命中旧章缓存，建议改用含 `Pid` 的规则、更换新目录或关闭一次缓存重拉（需保留源站原始编号目录可改用 `Psort`）。
 
 ### 默认规则：章节车号 + 章节名
 

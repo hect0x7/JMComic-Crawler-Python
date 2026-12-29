@@ -417,6 +417,9 @@ class TestDirRuleAlbumRootDir(unittest.TestCase):
                 ('1415764', '4', '无修正C'),
             ],
         )
+        # 未触发 check_photo 刷新前，Psort 也应保留服务端原始 sort，Pindex 为连续顺序号
+        self.assertEqual([photo.sort for photo in album], [11, 12, 12, 13])
+        self.assertEqual([photo.index for photo in album], [1, 2, 3, 4])
 
         # 模拟 check_photo 用服务端原始 sort=12 覆写两章，验证 Pindex 仍唯一连续且 Psort 保留原值
         class StubClient(JmDetailClient):

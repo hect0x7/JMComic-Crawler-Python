@@ -429,10 +429,16 @@ class JmModuleConfig:
         """
         if current_url == start_url:
             return False
-        start_path = urlsplit(start_url).path.rstrip('/')
+        start = urlsplit(start_url)
+        curr = urlsplit(current_url)
+        if curr.scheme not in ('http', 'https') or not curr.netloc:
+            return False
+        if curr.netloc.lower() == start.netloc.lower():
+            return False
+        start_path = start.path.rstrip('/')
         if not start_path:
             return True
-        return urlsplit(current_url).path.rstrip('/') != start_path
+        return curr.path.rstrip('/') != start_path
 
     @classmethod
     def _step_html_redirect(cls, start_url: str, current_url: str, resp) -> tuple[bool, str]:
@@ -441,11 +447,13 @@ class JmModuleConfig:
 
         返回 (done, next_url)：done 为 True 时表示已确定最终可用网址。
         """
-        location = resp.headers.get('Location') or resp.headers.get('location')
+        raw_location = resp.headers.get('Location') or resp.headers.get('location')
+        location = raw_location.strip() if isinstance(raw_location, str) else None
         if resp.status_code in (301, 307, 308) and location:
             return False, urljoin(current_url, location)
         if resp.status_code in (302, 303) and location:
-            return True, urljoin(current_url, location)
+            next_url = urljoin(current_url, location)
+            return cls._is_redirect_target_url(start_url, next_url), next_url
         if resp.status_code in (200, 403) and cls._is_redirect_target_url(start_url, current_url):
             return True, current_url
 
