@@ -407,26 +407,26 @@ class AsyncJmHtmlClient(AbstractAsyncJmClient):
         return []
 
     async def get_html_url(self) -> str:
-        """访问禁漫永久网域，得到可用的禁漫网址（对标 JmModuleConfig.get_html_url）"""
+        """
+        访问禁漫永久网域，得到可用的禁漫网址（对标 JmModuleConfig.get_html_url）
+        """
         await self._ensure_session()
-        url = JmModuleConfig.JM_REDIRECT_URL
-        while True:
+        start_url = JmModuleConfig.JM_REDIRECT_URL
+        url = start_url
+        resp = None
+        for _ in range(10):
             # noinspection PyUnresolvedReferences
             resp = await self._session.get(
                 url,
                 headers=JmModuleConfig.new_html_headers(),
                 allow_redirects=False,
             )
-            if resp.status_code == 301:
-                url = resp.headers['Location']
-                continue
-            if resp.status_code == 302:
-                url = resp.headers['Location']
-                break
-            ExceptionTool.raises_resp(f'请求失败，访问禁漫永久网域获取可用网址，HTTP状态码为: {resp.status_code}', resp)
+            done, url = JmModuleConfig._step_html_redirect(start_url, url, resp)
+            if done:
+                jm_log('module.html_url', f'获取禁漫网页URL: [{start_url}] → [{url}]')
+                return url
 
-        jm_log('module.html_url', f'获取禁漫网页URL: [{JmModuleConfig.JM_REDIRECT_URL}] → [{url}]')
-        return url
+        ExceptionTool.raises_resp(f'请求失败，访问禁漫永久网域重定向次数过多: {url}', resp)
 
     async def get_html_domain(self) -> str:
         """
