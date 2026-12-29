@@ -5,6 +5,23 @@
 条目分类参考 [Keep a Changelog](https://keepachangelog.com/zh-CN/1.0.0/)，
 版本号遵循 [语义化版本](https://semver.org/lang/zh-CN/)。
 
+## [2.7.19] - 2026-12-30
+
+### Summary
+
+本次更新修复多章节本子在源站存在重复 `sort` 时章节被误去重丢失的问题，将 `Pindex` 统一调整为按本子章节列表位置计算的连续顺序号（同时保留 `Psort` 为源站原始排序值）；并同步官方 APK `2.1.17` 版本与最新运行时 API / 图床域名，兼容禁漫永久网域全链路 `301` 重定向。
+
+### Changed
+
+- 调整章节序号字段语义：`Pindex`（`photo.index` / `photo.album_index`）优先按所属本子去重排序后的章节列表位置返回连续序号（`1..N`），不再因源站重复 `sort` 发生目录名冲突；`Psort`（`photo.sort`）在拉取章节详情前后均保持源站原始值。旧版若曾使用纯 `Pindex` 规则（如 `Bd / Aid / Pindex`）下载过源站 `sort` 跳号或重复的本子，升级后复用原目录且开启缓存可能命中旧章缓存，建议改用含 `Pid` 的规则、更换新目录或关闭一次缓存重拉（需保留源站原始编号目录可改用 `Psort`）。
+- 同步官方客户端 APK `2.1.17` 的 `APP_VERSION` 配置，按域名分发服务器更新内置 `DOMAIN_API_LIST`，并补充实测可用的图床域名到 `DOMAIN_IMAGE_LIST`。
+- 同步更新目录命名教程文档，说明 `Psort` 与 `Pindex` 的差异及旧版纯 `Pindex` 规则的升级缓存注意事项。
+
+### Fixed
+
+- 修复多章节本子存在不同章节共用相同 `sort` 值时（如序章与第 1 话、合集后补章节）被按 `sort` 误去重导致章节丢失的问题（#611）：`JmAlbumDetail.distinct_episode` 改为按 `photo_id` 去重，保留全部实际章节。
+- 修复同步端与异步端 `get_html_url()` / `get_html_domain()` 在禁漫永久网域改为全链路 `301` 跳转后报错的问题，兼容多跳 `301`/`302` 链路并增加最大重定向次数上限与目标站点落地判定。
+
 ## [2.7.18] - 2026-12-29
 
 ### Summary
