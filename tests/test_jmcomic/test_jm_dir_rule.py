@@ -7,6 +7,7 @@ from jmcomic import (
     DeleteDuplicatedFilesPlugin,
     DirRule,
     JmAlbumDetail,
+    JmDownloader,
     JmImageDetail,
     JmOption,
     JmPhotoDetail,
@@ -254,6 +255,171 @@ class TestDirRuleAlbumRootDir(unittest.TestCase):
             plugin.invoke(limit=2, album=album, delete_original_file=True)
             self.assertFalse(os.path.exists(f1))
             self.assertFalse(os.path.exists(f2))
+
+
+class _StubClient:
+    def __init__(self, fail_check=False):
+        self.fail_check = fail_check
+
+    def check_photo(self, _photo):
+        if self.fail_check:
+            raise RuntimeError('check failed')
+
+
+class _StubDownloader(JmDownloader):
+    def __init__(self, option, client):
+        self._stub_client = client
+        super().__init__(option)
+
+    def create_client(self):
+        return self._stub_client
+
+
+class _SkipPhotoDownloader(_StubDownloader):
+    def before_photo(self, photo):
+        photo.skip = True
+
+
+class TestMultiChapterEmptyAndMissingDirs(unittest.TestCase):
+    """Issue #611: Bd_Aid_Pname 下载多章节时出现空文件夹、重复标题文件夹和缺失章节。"""
+
+    def _make_multi_album(self, episode_list):
+        return JmAlbumDetail(
+            album_id='999001',
+            scramble_id='220980',
+            name='连载测试',
+            episode_list=episode_list,
+            page_count=10,
+            pub_date='2026-01-01',
+            update_date='2026-01-01',
+            likes='1',
+            views='1',
+            comment_count=0,
+            works=[],
+            actors=[],
+            tags=[],
+            authors=['作者A'],
+            related_list=[],
+        )
+
+    def _make_photo(self, album, photo_id='1001', name='第1话', sort=1):
+        return JmPhotoDetail(
+            photo_id=photo_id,
+            scramble_id='220980',
+            name=name,
+            series_id=album.album_id,
+            sort=sort,
+            tags='',
+            page_arr=['00001.jpg'],
+            data_original_domain='cdn.example.com',
+            from_album=album,
+        )
+
+    def test_same_sort_different_photo_id_are_not_dropped(self):
+        # 同一话数的“有修正”/“无修正”是两个真实章节，只按 photo_id 去重，
+        # 完全重复的同一 photo_id 仍只保留一份。
+        album = self._make_multi_album([
+            ('1002', '1', 'XXX汉化组(标题名)无修正'),
+            ('1001', '1', 'XXX汉化组(标题名)有修正'),
+            ('1003', '2', '第2话'),
+            ('1003', '2', '第2话'),
+        ])
+        self.assertEqual(len(album), 3)
+        self.assertEqual(
+            [ep[0] for ep in album.episode_list],
+            ['1002', '1001', '1003'],
+        )
+
+    def test_slash_in_photo_name_does_not_create_nested_suffix_dir(self):
+        album, _ = _make_album_and_photo(album_id='999001')
+        with tempfile.TemporaryDirectory() as tmp:
+            photo = self._make_photo(album, name='第1话 / 无修正')
+            rule = DirRule('Bd_Aid_Pname', tmp)
+            save_dir = rule.decide_image_save_dir(album, photo)
+            expected = fix_filepath(os.path.join(tmp, album.album_id, '第1话 _ 无修正'))
+            self.assertEqual(fix_filepath(save_dir), expected)
+            os.makedirs(save_dir, exist_ok=True)
+            self.assertFalse(os.path.exists(os.path.join(tmp, album.album_id, '无修正')))
+
+    def test_long_photo_name_shortened_per_segment_distinct_and_consistent(self):
+        # 两个长标题只在结尾不同（有修正/无修正），旧的整路径截断会把它们
+        # 压成同一个文件夹；按组件缩短并加哈希后缀后必须仍然区分开，
+        # 且 ensure_exists=True/False 算出的路径必须一致。
+        album = self._make_multi_album([('1001', '1', 'x')])
+        with tempfile.TemporaryDirectory() as tmp:
+            opt = JmOption.construct({'dir_rule': {'rule': 'Bd_Aid_Pname', 'base_dir': tmp}})
+            dirs = {}
+            for label, suffix in (('a', '有修正'), ('b', '无修正')):
+                photo = self._make_photo(album, name='汉' * 90 + suffix)
+                uncreated = opt.decide_image_save_dir(photo, ensure_exists=False)
+                created = opt.decide_image_save_dir(photo, ensure_exists=True)
+                self.assertEqual(uncreated, created, label)
+                self.assertTrue(os.path.isdir(created), label)
+                component = created.rstrip('/').split('/')[-1]
+                self.assertLessEqual(len(component), 100, label)
+                self.assertLessEqual(len(component.encode('utf-8')), 255, label)
+                dirs[label] = created
+            self.assertNotEqual(dirs['a'], dirs['b'])
+
+    def test_try_mkdir_shortens_only_long_component(self):
+        from jmcomic.jm_toolkit import JmcomicText
+
+        with tempfile.TemporaryDirectory() as tmp:
+            long_name = '汉' * 90 + '有修正'
+            target = os.path.join(tmp, '999001', long_name)
+            result = JmcomicText.try_mkdir(target)
+            self.assertTrue(result.startswith(fix_filepath(tmp).rstrip('/')))
+            self.assertTrue(os.path.isdir(result))
+            component = result.rstrip('/').split('/')[-1]
+            self.assertLessEqual(len(component), 100)
+            self.assertLessEqual(len(component.encode('utf-8')), 255)
+            # 组件缩短结果应当与 DirRule 按同一规则算出的路径一致
+            album = self._make_multi_album([('1001', '1', long_name)])
+            photo = self._make_photo(album, name=long_name)
+            self.assertEqual(
+                fix_filepath(result),
+                fix_filepath(DirRule('Bd_Aid_Pname', tmp).decide_image_save_dir(album, photo)),
+            )
+
+    def test_skipped_photo_creates_no_empty_dir(self):
+        album, _ = _make_album_and_photo(album_id='999001')
+        with tempfile.TemporaryDirectory() as tmp:
+            opt = JmOption.construct({'dir_rule': {'rule': 'Bd_Aid_Pname', 'base_dir': tmp}})
+            photo = self._make_photo(album)
+            downloader = _SkipPhotoDownloader(opt, _StubClient())
+            downloader.download_by_photo_detail(photo)
+            self.assertFalse(os.path.exists(photo.save_path))
+            self.assertFalse(os.path.exists(os.path.join(tmp, album.album_id)))
+
+    def test_failed_check_photo_creates_no_empty_dir(self):
+        album, _ = _make_album_and_photo(album_id='999001')
+        with tempfile.TemporaryDirectory() as tmp:
+            opt = JmOption.construct({'dir_rule': {'rule': 'Bd_Aid_Pname', 'base_dir': tmp}})
+            photo = self._make_photo(album)
+            downloader = _StubDownloader(opt, _StubClient(fail_check=True))
+            with self.assertRaises(RuntimeError):
+                downloader.download_by_photo_detail(photo)
+            self.assertFalse(os.path.exists(os.path.join(tmp, album.album_id)))
+
+    def test_remove_empty_photo_dir_prunes_parents_but_keeps_base_and_files(self):
+        album, _ = _make_album_and_photo(album_id='999001')
+        with tempfile.TemporaryDirectory() as tmp:
+            opt = JmOption.construct({'dir_rule': {'rule': 'Bd_Aid_Pname', 'base_dir': tmp}})
+            photo = self._make_photo(album)
+            downloader = _StubDownloader(opt, _StubClient())
+
+            photo.save_path = opt.decide_image_save_dir(photo, ensure_exists=True)
+            downloader._remove_empty_photo_dir(photo)
+            self.assertFalse(os.path.exists(photo.save_path))
+            self.assertFalse(os.path.exists(os.path.join(tmp, album.album_id)))
+            self.assertTrue(os.path.isdir(tmp))
+
+            # 文件夹里有文件时不得删除
+            photo.save_path = opt.decide_image_save_dir(photo, ensure_exists=True)
+            with open(os.path.join(photo.save_path, '00001.jpg'), 'wb') as f:
+                f.write(b'fake-jpeg')
+            downloader._remove_empty_photo_dir(photo)
+            self.assertTrue(os.path.isfile(os.path.join(photo.save_path, '00001.jpg')))
 
 
 if __name__ == '__main__':

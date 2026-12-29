@@ -195,6 +195,52 @@ class BaseDownloader(DownloadCallback):
         """
         return detail
 
+    def _remove_empty_photo_dir(self, photo: JmPhotoDetail):
+        """
+        删除章节下载结束后仍为空的章节文件夹，并向上清理同样为空的
+        父文件夹（例如本子文件夹），但绝不删除配置的下载根目录
+        （dir_rule.base_dir）。
+
+        章节被跳过、校验失败或图片全部下载失败时不应在最终产物中
+        留下空文件夹，否则按文件夹数清点章节数会对不上。
+        本方法是尽力而为的清理：任何不满足条件的情况都静默跳过。
+        """
+        save_dir = getattr(photo, 'save_path', None)
+        if not save_dir or not isinstance(save_dir, str):
+            return
+
+        try:
+            base_dir = self.option.dir_rule.base_dir
+        except Exception:
+            base_dir = None
+        base_dir = os.path.abspath(base_dir) if isinstance(base_dir, str) and base_dir else None
+
+        current = os.path.abspath(save_dir)
+        while True:
+            if base_dir is not None:
+                if current == base_dir:
+                    break
+                try:
+                    if os.path.commonpath([current, base_dir]) != base_dir:
+                        break
+                except ValueError:
+                    break
+
+            if not os.path.isdir(current):
+                break
+            try:
+                if os.listdir(current):
+                    break
+                os.rmdir(current)
+            except OSError:
+                break
+
+            jm_log('photo.empty_dir', f'章节未产生任何内容，删除空文件夹: [{current}]')
+            parent = os.path.dirname(current)
+            if parent == current:
+                break
+            current = parent
+
     @property
     def all_success(self) -> bool:
         """
@@ -626,18 +672,25 @@ class JmDownloader(BaseDownloader):
     @catch_exception
     @record_download_duration('photo_started_at')
     def download_by_photo_detail(self, photo: JmPhotoDetail):
-        photo.save_path = self.option.decide_image_save_dir(photo)
+        # 只计算路径，不在此建文件夹：校验失败时不会留空文件夹，
+        # 真正写第一张图片时 decide_image_filepath / 落盘逻辑会建目录。
+        photo.save_path = self.option.decide_image_save_dir(photo, ensure_exists=False)
         self.client.check_photo(photo)
         self.before_photo(photo)
         if photo.skip:
             return
-        self.execute_on_condition(
-            iter_objs=photo,
-            apply=self.download_by_image_detail,
-            count_batch=self.option.decide_image_batch_count(photo),
-            level=JmRuntime.LEVEL_IMAGE,
-        )
-        self.after_photo(photo)
+        try:
+            self.execute_on_condition(
+                iter_objs=photo,
+                apply=self.download_by_image_detail,
+                count_batch=self.option.decide_image_batch_count(photo),
+                level=JmRuntime.LEVEL_IMAGE,
+            )
+            self.after_photo(photo)
+        finally:
+            # 图片全部失败/被跳过导致文件夹仍为空时清理掉，避免产物里出现空文件夹。
+            # after_photo 的插件（元数据/打包等）已执行完毕，非空文件夹不会被删。
+            self._remove_empty_photo_dir(photo)
 
     @catch_exception
     @record_download_duration('image_started_at')

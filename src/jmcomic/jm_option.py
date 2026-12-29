@@ -1,3 +1,4 @@
+from .common import shorten_dir_name
 from .jm_client_impl import *
 
 
@@ -117,7 +118,13 @@ class DirRule:
                 if self.replace:
                     for old_str, new_str in self.replace.items():
                         conv_path = conv_path.replace(old_str, new_str)
-                path = fix_windir_name(conv_path).strip()
+                # 超长标题只在这一层缩短（见 shorten_dir_name），保证
+                # ensure_exists=True/False 算出的路径完全一致，章节之间
+                # 也不会因截断碰撞到同一个文件夹。
+                path = shorten_dir_name(
+                    fix_windir_name(conv_path).strip(),
+                    JmModuleConfig.VAR_FILE_NAME_LENGTH_LIMIT,
+                )
 
             path_ls.append(path)
 
@@ -195,7 +202,10 @@ class DirRule:
         if album is None:
             album = photo.from_album
         # noinspection PyArgumentList
-        return fix_windir_name(cls.get_rule_parser(rule)(album, photo, rule)).strip()
+        return shorten_dir_name(
+            fix_windir_name(str(cls.get_rule_parser(rule)(album, photo, rule))).strip(),
+            JmModuleConfig.VAR_FILE_NAME_LENGTH_LIMIT,
+        )
 
 
 class JmOption:

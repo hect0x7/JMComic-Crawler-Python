@@ -9,6 +9,7 @@ from urllib.parse import parse_qs, unquote, urlparse
 
 from PIL import Image
 
+from .common import shorten_dir_name
 from .jm_exception import *
 
 
@@ -477,11 +478,21 @@ class JmcomicText:
             mkdir_if_not_exists(save_dir)
         except OSError as e:
             if e.errno == 36:
-                # 目录名过长
+                # 目录名过长：只缩短过长的路径组件，不能把整个绝对路径
+                # 按字符硬截断，否则截断点落在任意位置，不同章节的长标题
+                # 会被压成同一个文件夹（图片互相覆盖），且与重新计算出的
+                # 未截断路径不一致，产生空文件夹。
                 limit = JmModuleConfig.VAR_FILE_NAME_LENGTH_LIMIT
-                jm_log('error', f'目录名过长，无法创建目录，强制缩短到{limit}个字符并重试')
-                save_dir = save_dir[0:limit]
-                return cls.try_mkdir(save_dir)
+                jm_log('error', f'目录名过长，无法创建目录，强制缩短单个组件到{limit}个字符并重试')
+                parts = str(save_dir).replace('\\', '/').split('/')
+                shortened = '/'.join(
+                    shorten_dir_name(part, limit) if part else part
+                    for part in parts
+                )
+                if shortened == save_dir:
+                    # 已无组件可缩短（例如总路径长度超限），避免无限递归
+                    raise e
+                return cls.try_mkdir(shortened)
             raise e
         return save_dir
 

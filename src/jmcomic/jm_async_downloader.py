@@ -182,7 +182,8 @@ class JmAsyncDownloader(BaseDownloader):
         对齐 sync JmDownloader.download_by_photo_detail 的回调链路。
         """
         self.raise_if_cancelled()
-        photo.save_path = self.option.decide_image_save_dir(photo)
+        # 只计算路径，不在此建文件夹（理由同同步下载器）：校验失败/跳过时不留空文件夹。
+        photo.save_path = self.option.decide_image_save_dir(photo, ensure_exists=False)
         # _photo_semaphore 包裹整段 photo 下载（check_photo + 全部图片），
         # 真正限制「同时下载的章节数」（对齐 sync：每个 photo 占用 photo 线程池一个槽位）。
         # 章节内图片再由共享的 _image_semaphore 二级限流。
@@ -195,21 +196,25 @@ class JmAsyncDownloader(BaseDownloader):
             if photo.skip:
                 return
 
-            images = self.do_filter(photo)
-            image_list = list(images) if images is not None else []
+            try:
+                images = self.do_filter(photo)
+                image_list = list(images) if images is not None else []
 
-            # 即使过滤后图片为空，也要执行 after_photo（对齐 sync，触发 after_photo 插件与 Feature）。
-            if image_list:
-                # 直接创建所有下载协程，由 _image_semaphore 实现滑动窗口流控
-                download_tasks = [
-                    self._safe_download_image(image)
-                    for image in image_list
-                ]
-                # 对齐 sync 最大容错：普通异常由子任务记录，取消异常等待全部结束后再检查
-                await asyncio.gather(*download_tasks, return_exceptions=True)
-                self.raise_if_cancelled()
+                # 即使过滤后图片为空，也要执行 after_photo（对齐 sync，触发 after_photo 插件与 Feature）。
+                if image_list:
+                    # 直接创建所有下载协程，由 _image_semaphore 实现滑动窗口流控
+                    download_tasks = [
+                        self._safe_download_image(image)
+                        for image in image_list
+                    ]
+                    # 对齐 sync 最大容错：普通异常由子任务记录，取消异常等待全部结束后再检查
+                    await asyncio.gather(*download_tasks, return_exceptions=True)
+                    self.raise_if_cancelled()
 
-            await self.after_photo(photo)
+                await self.after_photo(photo)
+            finally:
+                # 同步下载器一致：图片全部失败/被跳过时清理空文件夹（非空不删）。
+                self._remove_empty_photo_dir(photo)
 
     async def _safe_download_image(self, image: JmImageDetail):
         """

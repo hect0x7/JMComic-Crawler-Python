@@ -1,4 +1,5 @@
 import copy
+import hashlib
 import json
 import os
 import re
@@ -22,6 +23,7 @@ __all__ = [
     'field_cache',
     'process_single_arg_to_args_and_kwargs',
     'fix_windir_name',
+    'shorten_dir_name',
     'fix_filepath',
     'fix_suffix',
     'mkdir_if_not_exists',
@@ -95,6 +97,49 @@ def fix_windir_name(dn: str, attr_char='_') -> str:
     if name.endswith('.'):
         name = name.rstrip('.')
     return name
+
+
+# 单个路径组件在常见文件系统上的字节上限（ext4/NTFS 均为 255 字节）
+_MAX_COMPONENT_BYTES = 255
+
+
+def shorten_dir_name(name: str, limit: int = 100) -> str:
+    """
+    将单个路径组件缩短到 ``limit`` 个字符以内（同时不超过 255 字节）。
+
+    超长时保留前缀并追加原名的短哈希后缀：
+    - 确定性：同一原名永远得到同一结果，且缩短后的名字满足上限，直接返回（幂等），
+      保证 ``ensure_exists=True/False`` 两种方式算出的路径一致，不会建出
+      一个“幽灵”空文件夹；
+    - 防碰撞：仅在结尾区分的标题（如 “…有修正” / “…无修正”）哈希不同，
+      不会像直接按字符截断那样被压成同一个文件夹导致图片互相覆盖。
+    """
+    name = str(name)
+    try:
+        char_limit = int(limit)
+    except (TypeError, ValueError):
+        char_limit = 100
+    if char_limit <= 0:
+        char_limit = 100
+    char_limit = min(char_limit, _MAX_COMPONENT_BYTES)
+
+    if len(name) <= char_limit and len(name.encode('utf-8')) <= _MAX_COMPONENT_BYTES:
+        return name
+
+    digest = hashlib.sha256(name.encode('utf-8')).hexdigest()[:8]
+    suffix = f'_{digest}'
+    char_budget = char_limit - len(suffix)
+    if char_budget <= 0:
+        return digest
+
+    byte_budget = _MAX_COMPONENT_BYTES - len(suffix.encode('utf-8'))
+    prefix = name[:char_budget]
+    while prefix and len(prefix.encode('utf-8')) > byte_budget:
+        prefix = prefix[:-1]
+    prefix = prefix.rstrip('. ')
+    if not prefix:
+        return digest
+    return prefix + suffix
 
 
 def fix_filepath(filepath: str, *_args, **_kwargs) -> str:

@@ -546,13 +546,29 @@ class JmAlbumDetail(DetailEntity, Downloadable):
         """
         去重章节
         photo_id, photo_index, photo_title, photo_pub_date
-        """
-        episode_list.sort(key=lambda e: int(e[1]))  # 按照photo_index排序
-        ret = [episode_list[0]]
 
-        for i in range(1, len(episode_list)):
-            if ret[-1][1] != episode_list[i][1]:
-                ret.append(episode_list[i])
+        只按 photo_id 去重：同一章节被接口重复返回时只保留一份。
+        同一话数（photo_index 相同）但 photo_id 不同的章节是真实存在
+        的不同章节（例如同话的“有修正”/“无修正”两个版本），不能按
+        photo_index 去重，否则会静默丢失章节。
+        """
+        def sort_key(e):
+            try:
+                return int(e[1])
+            except (TypeError, ValueError):
+                try:
+                    return float(e[1])
+                except (TypeError, ValueError):
+                    return 0
+
+        ret = []
+        seen = set()
+        for e in sorted(episode_list, key=sort_key):  # 按照photo_index排序，稳定排序保留同话原序
+            photo_id = str(e[0])
+            if photo_id in seen:
+                continue
+            seen.add(photo_id)
+            ret.append(e)
 
         return ret
 

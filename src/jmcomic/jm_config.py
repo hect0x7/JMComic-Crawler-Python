@@ -334,8 +334,10 @@ class JmModuleConfig:
     AFIELD_ADVICE = dict()
     PFIELD_ADVICE = dict()
 
-    # 当发生 oserror: [Errno 36] File name too long 时，
-    # 把文件名限制在指定个字符以内
+    # 单个路径组件（文件夹名/文件名）的字符上限。
+    # DirRule 生成路径时即按此缩短超长组件（见 common.shorten_dir_name，
+    # 同时保证不超过 255 字节、并以短哈希后缀避免不同标题碰撞）；
+    # try_mkdir 在 Errno 36 时也只缩短过长组件，不再截断整个绝对路径。
     VAR_FILE_NAME_LENGTH_LIMIT = 100
     # 日志格式
     VAR_LOG_FMT = '[%(asctime)s] [%(threadName)s]:%(jm_task_context_prefix)s【%(topic)s】%(message)s'  # 默认不打印
